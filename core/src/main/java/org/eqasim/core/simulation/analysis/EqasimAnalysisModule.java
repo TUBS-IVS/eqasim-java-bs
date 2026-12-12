@@ -92,7 +92,7 @@ public class EqasimAnalysisModule extends AbstractModule {
 		if (stopTime == 0) {
 			stopTime = Double.MAX_VALUE;
 		}
-		return new TravelTimeRecorder(new RoadNetwork(network), startTime, stopTime, 600);
+		return new TravelTimeRecorder(new RoadNetwork(network, config.network()), startTime, stopTime, 600);
 	}
 
 	@Provides

@@ -16,6 +16,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.eqasim.core.analysis.activities.ActivityItem;
 import org.eqasim.core.analysis.activities.ActivityWriter;
+import org.eqasim.core.scenario.cutter.network.RoadNetwork;
 import org.matsim.api.core.v01.Coord;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
@@ -71,6 +72,8 @@ public class OsmRoadInputsIntegrationTest {
 		assertEquals(10, approach.getFreespeed(899), 0);
 		assertEquals(2, approach.getFreespeed(900), 0);
 		assertEquals(10, approach.getFreespeed(1800), 0);
+		var roadNetwork = new RoadNetwork(scenario.getNetwork(), config.network());
+		assertEquals(2, roadNetwork.getLinks().get(approach.getId()).getFreespeed(900), 0);
 
 		Network trucks = NetworkUtils.createNetwork(config);
 		new TransportModeNetworkFilter(scenario.getNetwork()).filter(trucks, Set.of("truck"));
@@ -142,7 +145,7 @@ public class OsmRoadInputsIntegrationTest {
 			NetworkUtils.createAndAddNode(network, Id.createNodeId(i), new Coord(100.0 * i, 0));
 		}
 		addLink(network, "start", 0, 1, 40, 1, "truck", "bus", "pt");
-		addLink(network, "approach", 1, 2, 100, 2, "truck", "bus", "pt");
+		addLink(network, "approach", 1, 2, 100, 2, "car", "truck", "bus", "pt");
 		addLink(network, "through", 2, 3, 60, 1, "truck");
 		addLink(network, "bus-only", 2, 4, 50, 1, "bus", "pt");
 		addLink(network, "artificial-stop", 4, 5, 40, 1, "bus", "pt");

@@ -37,6 +37,7 @@ import org.eqasim.core.scenario.cutter.transit.TransitScheduleCutter.StopBreakdo
 import org.eqasim.core.scenario.cutter.transit.TransitVehiclesCutter;
 import org.eqasim.core.scenario.routing.PopulationRouter;
 import org.eqasim.core.scenario.routing.PopulationRouterModule;
+import org.eqasim.core.scenario.preparation.RoadModeConnectivity;
 import org.eqasim.core.scenario.validation.ScenarioValidator;
 import org.eqasim.core.scenario.validation.VehiclesValidator;
 import org.eqasim.core.simulation.EqasimConfigurator;
@@ -68,7 +69,7 @@ public class RunScenarioCutter {
 	public static final Collection<String> REQUIRED_ARGS = Set.of("config-path", "output-path", "extent-path");
 	public static final Collection<String> OPTIONAL_ARGS = Set.of("threads", "prefix", "extent-attribute",
 			"extent-value", "plans-path", "events-path", SKIP_ROUTING, TRANSIT_CUT_MODE,
-			TRANSIT_HUB_STOP_NAMES_PATH, EqasimConfigurator.CONFIGURATOR);
+			TRANSIT_HUB_STOP_NAMES_PATH, EqasimConfigurator.CONFIGURATOR, "clean-enriched-road-modes");
 
 	/**
 	 * The transit cut mode of the command line; refuses a hub stop names file outside the kept-stops mode, which
@@ -148,7 +149,7 @@ public class RunScenarioCutter {
 		scenarioValidator.checkScenario(scenario);
 
 		// Prepare road network
-		RoadNetwork roadNetwork = new RoadNetwork(scenario.getNetwork());
+		RoadNetwork roadNetwork = new RoadNetwork(scenario.getNetwork(), config.network());
 
 		// Optionally, load travel time
 		Optional<RecordedTravelTime> travelTime = Optional.empty();
@@ -215,6 +216,9 @@ public class RunScenarioCutter {
 		MinimumNetworkFinder minimumNetworkFinder = new MinimumNetworkFinder(extent, roadNetwork, numberOfThreads, 20);
 		NetworkCutter networkCutter = new NetworkCutter(extent, scenario, minimumNetworkFinder);
 		networkCutter.run(scenario.getNetwork());
+		if (cmd.getOption("clean-enriched-road-modes").map(Boolean::parseBoolean).orElse(false)) {
+			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "truck");
+		}
 
 		// "Cut" config
 		// (we need to reload it, because it has become locked at this point)

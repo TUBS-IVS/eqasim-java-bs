@@ -35,6 +35,7 @@ public class RunPreparation {
 		if (cmd.getOption("clean-enriched-road-modes").map(Boolean::parseBoolean).orElse(false)) {
 			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "car");
 			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "car_passenger");
+			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "truck");
 		}
 
 		// Assign links to facilities

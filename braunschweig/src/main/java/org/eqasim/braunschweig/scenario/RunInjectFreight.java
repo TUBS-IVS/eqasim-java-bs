@@ -145,7 +145,7 @@ public class RunInjectFreight {
 				respectTruckAccess ? TRUCK_MODE : TransportMode.car);
 		Network truckNetwork = null;
 		if (respectTruckAccess) {
-			truckNetwork = NetworkUtils.createNetwork();
+			truckNetwork = NetworkUtils.createNetwork(config);
 			new TransportModeNetworkFilter(scenario.getNetwork()).filter(truckNetwork, Set.of(TRUCK_MODE));
 			if (truckNetwork.getLinks().isEmpty()) {
 				throw new IllegalStateException("Enriched freight network has no links allowing truck access");
