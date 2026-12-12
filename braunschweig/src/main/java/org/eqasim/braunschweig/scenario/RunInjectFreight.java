@@ -20,6 +20,7 @@ import org.apache.logging.log4j.Logger;
 import org.eqasim.braunschweig.BraunschweigConfigurator;
 import org.eqasim.braunschweig.mode_choice.BraunschweigModeChoiceModule;
 import org.eqasim.core.components.config.EqasimConfigGroup;
+import org.eqasim.core.scenario.preparation.RoadModeConnectivity;
 import org.matsim.api.core.v01.Coord;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
@@ -136,6 +137,9 @@ public class RunInjectFreight {
 					"unexpected freight CSV header.\n  expected: " + EXPECTED_HEADER + "\n  got:      " + lines.get(0).trim());
 		}
 
+		if (respectTruckAccess) {
+			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), TRUCK_MODE);
+		}
 		FreightBoundaryLinkSelector boundaryLinks = new FreightBoundaryLinkSelector(
 				scenario.getNetwork(), boundaryMinimumCapacityVehiclesPerHour, boundaryMaximumDistanceMeters,
 				respectTruckAccess ? TRUCK_MODE : TransportMode.car);

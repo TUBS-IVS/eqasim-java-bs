@@ -86,6 +86,7 @@ public class RunInjectFreightBoundaryLinkTest {
 		Network network = NetworkUtils.readNetwork(configPath.resolveSibling("network.xml").toString());
 		assertEquals(Set.of(TransportMode.car), network.getLinks().get(Id.createLinkId("a2_eastbound")).getAllowedModes());
 		assertEquals(Set.of("truck"), network.getLinks().get(Id.createLinkId("truck_eastbound")).getAllowedModes());
+		assertEquals(Set.of("bus"), network.getLinks().get(Id.createLinkId("isolated_truck_and_bus")).getAllowedModes());
 	}
 
 	@Test
@@ -123,6 +124,10 @@ public class RunInjectFreightBoundaryLinkTest {
 			addNode(network, "truck_east", 400.0, 40.0);
 			addLink(network, "truck_eastbound", "truck_west", "truck_east", 6000.0);
 			network.getLinks().get(Id.createLinkId("truck_eastbound")).setAllowedModes(Set.of("truck"));
+			addLink(network, "truck_westbound", "truck_east", "truck_west", 6000.0);
+			network.getLinks().get(Id.createLinkId("truck_westbound")).setAllowedModes(Set.of("truck"));
+			addLink(network, "isolated_truck_and_bus", "west", "east", 6000.0);
+			network.getLinks().get(Id.createLinkId("isolated_truck_and_bus")).setAllowedModes(Set.of("truck", "bus"));
 		}
 		new NetworkWriter(network).write(directory.resolve("network.xml").toString());
 		new PopulationWriter(PopulationUtils.createPopulation(ConfigUtils.createConfig()))

@@ -24,7 +24,7 @@ public class RunPreparation {
 		CommandLine cmd = new CommandLine.Builder(args) //
 				.requireOptions("input-facilities-path", "output-facilities-path", "input-population-path",
 						"output-population-path", "input-network-path", "output-network-path") //
-				.allowOptions("threads", "batch-size") //
+				.allowOptions("threads", "batch-size", "clean-enriched-road-modes") //
 				.build();
 
 		// Load data
@@ -32,6 +32,10 @@ public class RunPreparation {
 		new MatsimFacilitiesReader(scenario).readFile(cmd.getOptionStrict("input-facilities-path"));
 		new MatsimNetworkReader(scenario.getNetwork()).readFile(cmd.getOptionStrict("input-network-path"));
 		new PopulationReader(scenario).readFile(cmd.getOptionStrict("input-population-path"));
+		if (cmd.getOption("clean-enriched-road-modes").map(Boolean::parseBoolean).orElse(false)) {
+			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "car");
+			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "car_passenger");
+		}
 
 		// Assign links to facilities
 		int numberOfThreads = cmd.getOption("threads").map(Integer::parseInt)

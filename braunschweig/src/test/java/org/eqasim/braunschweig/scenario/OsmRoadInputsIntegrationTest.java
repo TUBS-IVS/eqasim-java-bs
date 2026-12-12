@@ -14,6 +14,8 @@ import java.util.Set;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.eqasim.core.analysis.activities.ActivityItem;
+import org.eqasim.core.analysis.activities.ActivityWriter;
 import org.matsim.api.core.v01.Coord;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
@@ -91,6 +93,15 @@ public class OsmRoadInputsIntegrationTest {
 		assertEquals(1, tracker.entries.get("bus-only").size());
 		assertEquals(1, tracker.entries.get("artificial-stop").size());
 		assertEquals(List.of("before", "during", "after"), tracker.truckArrivals);
+	}
+
+	@Test
+	public void freightActivitiesWithoutFacilitiesCanBeExported() throws Exception {
+		Path path = temporaryFolder.newFolder().toPath().resolve("activities.csv");
+		var freight = new ActivityItem(Id.createPersonId("truck"), 0, "freight_start", 0, 1000, 100, 200,
+				null, Id.createLinkId("start"));
+		new ActivityWriter(List.of(freight), ";").write(path.toString());
+		assertEquals("truck;0;freight_start;0.0;1000.0;100.0;200.0;;start", Files.readAllLines(path).getLast());
 	}
 
 	@Test
