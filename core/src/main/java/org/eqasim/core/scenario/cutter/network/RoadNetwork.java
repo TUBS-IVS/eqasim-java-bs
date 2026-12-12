@@ -15,7 +15,6 @@ import org.matsim.core.config.groups.NetworkConfigGroup;
 import org.matsim.core.network.LinkQuadTree;
 import org.matsim.core.network.NetworkUtils;
 import org.matsim.core.network.SearchableNetwork;
-import org.matsim.core.network.TimeDependentNetwork;
 import org.matsim.core.network.algorithms.TransportModeNetworkFilter;
 import org.matsim.core.utils.collections.QuadTree;
 import org.matsim.utils.objectattributes.attributable.Attributes;
@@ -24,10 +23,10 @@ public class RoadNetwork implements Network, SearchableNetwork {
 	private Network delegate;
 
 	public RoadNetwork(Network network) {
-		NetworkConfigGroup config = new NetworkConfigGroup();
-		// TransportModeNetworkFilter copies change events for the retained links.
-		config.setTimeVariantNetwork(network instanceof TimeDependentNetwork timed
-				&& !timed.getNetworkChangeEvents().isEmpty());
+		this(network, new NetworkConfigGroup());
+	}
+
+	public RoadNetwork(Network network, NetworkConfigGroup config) {
 		delegate = NetworkUtils.createNetwork(config);
 		new TransportModeNetworkFilter(network).filter(delegate, Collections.singleton(TransportMode.car));
 	}
