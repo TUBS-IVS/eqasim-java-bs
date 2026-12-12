@@ -7,6 +7,7 @@ import static org.junit.Assert.assertThrows;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -74,6 +75,20 @@ public class RunInjectFreightBoundaryLinkTest {
 	}
 
 	@Test
+	public void enrichedTruckPermissionsApplyToBoundaryLinksAndSurviveInjection() throws Exception {
+		Path configPath = writeScenario(true);
+		run(configPath, List.of("freight_incoming;" + GATE + ";" + INSIDE + ";3600;incoming"), 0.0,
+				"--respect-truck-access", "true");
+
+		Population population = readPopulation(configPath);
+		assertEquals("truck_eastbound", firstLink(population, "freight_incoming"));
+		assertEquals("truck_eastbound", lastLink(population, "freight_incoming"));
+		Network network = NetworkUtils.readNetwork(configPath.resolveSibling("network.xml").toString());
+		assertEquals(Set.of(TransportMode.car), network.getLinks().get(Id.createLinkId("a2_eastbound")).getAllowedModes());
+		assertEquals(Set.of("truck"), network.getLinks().get(Id.createLinkId("truck_eastbound")).getAllowedModes());
+	}
+
+	@Test
 	public void unknownTripTypeIsRejected() throws Exception {
 		Path configPath = writeScenario();
 		assertThrows(IllegalStateException.class,
@@ -88,6 +103,10 @@ public class RunInjectFreightBoundaryLinkTest {
 	}
 
 	private Path writeScenario() throws Exception {
+		return writeScenario(false);
+	}
+
+	private Path writeScenario(boolean enriched) throws Exception {
 		Path directory = temporaryFolder.newFolder().toPath();
 		Network network = NetworkUtils.createNetwork();
 		addNode(network, "west", 0.0, 0.0);
@@ -99,6 +118,12 @@ public class RunInjectFreightBoundaryLinkTest {
 		addLink(network, "a2_eastbound", "west", "east", 6000.0);
 		addLink(network, "a2_westbound", "east_return", "west_return", 6000.0);
 		addLink(network, "residential", "residential_south", "residential_north", 600.0);
+		if (enriched) {
+			addNode(network, "truck_west", 0.0, 40.0);
+			addNode(network, "truck_east", 400.0, 40.0);
+			addLink(network, "truck_eastbound", "truck_west", "truck_east", 6000.0);
+			network.getLinks().get(Id.createLinkId("truck_eastbound")).setAllowedModes(Set.of("truck"));
+		}
 		new NetworkWriter(network).write(directory.resolve("network.xml").toString());
 		new PopulationWriter(PopulationUtils.createPopulation(ConfigUtils.createConfig()))
 				.write(directory.resolve("population.xml").toString());
@@ -116,20 +141,23 @@ public class RunInjectFreightBoundaryLinkTest {
 		return configPath;
 	}
 
-	private static void run(Path configPath, List<String> rows, double maximumFallbackShare) throws Exception {
+	private static void run(Path configPath, List<String> rows, double maximumFallbackShare, String... options)
+			throws Exception {
 		Path csvPath = configPath.resolveSibling("freight.csv");
 		StringBuilder csv = new StringBuilder(
 				"person_id;origin_x;origin_y;destination_x;destination_y;departure_time;trip_type\n");
 		rows.forEach(row -> csv.append(row).append('\n'));
 		Files.writeString(csvPath, csv.toString(), StandardCharsets.UTF_8);
-		RunInjectFreight.main(new String[] {
+		List<String> args = new ArrayList<>(List.of(
 				"--config-path", configPath.toString(),
 				"--freight-csv-path", csvPath.toString(),
 				"--summary-path", configPath.resolveSibling("summary.csv").toString(),
 				"--boundary-link-minimum-capacity-veh-per-h", "1000",
 				"--boundary-link-maximum-distance-m", "300",
 				"--boundary-link-maximum-fallback-share", Double.toString(maximumFallbackShare),
-				"--boundary-link-summary-path", configPath.resolveSibling("boundary_links.csv").toString() });
+				"--boundary-link-summary-path", configPath.resolveSibling("boundary_links.csv").toString()));
+		args.addAll(List.of(options));
+		RunInjectFreight.main(args.toArray(String[]::new));
 	}
 
 	private static Population readPopulation(Path configPath) {

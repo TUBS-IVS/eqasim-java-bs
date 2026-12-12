@@ -25,6 +25,7 @@ import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
 import org.matsim.api.core.v01.TransportMode;
 import org.matsim.api.core.v01.network.Link;
+import org.matsim.api.core.v01.network.Network;
 import org.matsim.api.core.v01.population.Activity;
 import org.matsim.api.core.v01.population.Person;
 import org.matsim.api.core.v01.population.Plan;
@@ -39,6 +40,8 @@ import org.matsim.core.config.groups.ReplanningConfigGroup.StrategySettings;
 import org.matsim.core.config.groups.ScoringConfigGroup.ActivityParams;
 import org.matsim.core.config.groups.ScoringConfigGroup.ModeParams;
 import org.matsim.core.network.io.NetworkWriter;
+import org.matsim.core.network.NetworkUtils;
+import org.matsim.core.network.algorithms.TransportModeNetworkFilter;
 import org.matsim.core.population.io.PopulationWriter;
 import org.matsim.core.scenario.ScenarioUtils;
 import org.matsim.vehicles.MatsimVehicleWriter;
@@ -51,7 +54,7 @@ import org.matsim.vehicles.VehicleUtils;
  * already sampled at the pipeline sampling rate) and merges the agents into a
  * prepared eqasim scenario: builds one freight person per row (freight_start ->
  * truck leg -> freight_end), one heavy_truck vehicle each, adds the "truck"
- * network mode to all car links, adapts the config, and writes
+ * network mode to legacy car links when no enriched access is supplied, adapts the config, and writes
  * population/vehicles/network/config back in place plus a summary CSV.
  *
  * Boundary endpoints (the start of incoming and transit trips, the end of
@@ -91,11 +94,12 @@ public class RunInjectFreight {
 				.requireOptions("config-path", "freight-csv-path", "summary-path")
 				.allowOptions("truck-pce", "truck-max-velocity-kmh", "boundary-link-minimum-capacity-veh-per-h",
 						"boundary-link-maximum-distance-m", "boundary-link-maximum-fallback-share",
-						"boundary-link-summary-path")
+						"boundary-link-summary-path", "respect-truck-access")
 				.build();
 
 		double pce = cmd.getOption("truck-pce").map(Double::parseDouble).orElse(3.5);
 		double maxVelocityKmh = cmd.getOption("truck-max-velocity-kmh").map(Double::parseDouble).orElse(80.0);
+		boolean respectTruckAccess = cmd.getOption("respect-truck-access").map(Boolean::parseBoolean).orElse(false);
 		double boundaryMinimumCapacityVehiclesPerHour = cmd.getOption("boundary-link-minimum-capacity-veh-per-h")
 				.map(Double::parseDouble).orElse(DEFAULT_BOUNDARY_LINK_MINIMUM_CAPACITY_VEHICLES_PER_HOUR);
 		double boundaryMaximumDistanceMeters = cmd.getOption("boundary-link-maximum-distance-m")
@@ -133,7 +137,17 @@ public class RunInjectFreight {
 		}
 
 		FreightBoundaryLinkSelector boundaryLinks = new FreightBoundaryLinkSelector(
-				scenario.getNetwork(), boundaryMinimumCapacityVehiclesPerHour, boundaryMaximumDistanceMeters);
+				scenario.getNetwork(), boundaryMinimumCapacityVehiclesPerHour, boundaryMaximumDistanceMeters,
+				respectTruckAccess ? TRUCK_MODE : TransportMode.car);
+		Network truckNetwork = null;
+		if (respectTruckAccess) {
+			truckNetwork = NetworkUtils.createNetwork();
+			new TransportModeNetworkFilter(scenario.getNetwork()).filter(truckNetwork, Set.of(TRUCK_MODE));
+			if (truckNetwork.getLinks().isEmpty()) {
+				throw new IllegalStateException("Enriched freight network has no links allowing truck access");
+			}
+			logger.info("freight injection: {} links allow truck access", truckNetwork.getLinks().size());
+		}
 		logger.info("freight injection: {} candidate boundary links (minimum capacity {} veh/h, maximum distance {} m)",
 				boundaryLinks.getCandidateLinkCount(), boundaryMinimumCapacityVehiclesPerHour,
 				boundaryMaximumDistanceMeters);
@@ -183,6 +197,10 @@ public class RunInjectFreight {
 			if (BOUNDARY_END_TRIP_TYPES.contains(tripType)) {
 				endCounts.record(end, boundaryLinks.selectExitLink(destination, origin));
 			}
+			if (respectTruckAccess) {
+				snapUnassignedEndpoint(start, truckNetwork);
+				snapUnassignedEndpoint(end, truckNetwork);
+			}
 			person.addPlan(plan);
 			population.addPerson(person);
 
@@ -205,17 +223,19 @@ public class RunInjectFreight {
 		FreightBoundaryLinkSelector.checkFallbackShare(startCounts.assigned + endCounts.assigned,
 				startCounts.fallback + endCounts.fallback, boundaryMaximumFallbackShare);
 
-		int updatedLinks = 0;
-		for (Link link : scenario.getNetwork().getLinks().values()) {
-			if (link.getAllowedModes().contains(TransportMode.car)
-					&& !link.getAllowedModes().contains(TRUCK_MODE)) {
-				Set<String> modes = new HashSet<>(link.getAllowedModes());
-				modes.add(TRUCK_MODE);
-				link.setAllowedModes(modes);
-				updatedLinks++;
+		if (!respectTruckAccess) {
+			int updatedLinks = 0;
+			for (Link link : scenario.getNetwork().getLinks().values()) {
+				if (link.getAllowedModes().contains(TransportMode.car)
+						&& !link.getAllowedModes().contains(TRUCK_MODE)) {
+					Set<String> modes = new HashSet<>(link.getAllowedModes());
+					modes.add(TRUCK_MODE);
+					link.setAllowedModes(modes);
+					updatedLinks++;
+				}
 			}
+			logger.info("freight injection: added '{}' mode to {} car links", TRUCK_MODE, updatedLinks);
 		}
-		logger.info("freight injection: added '{}' mode to {} car links", TRUCK_MODE, updatedLinks);
 
 		adaptConfig(config);
 
@@ -235,6 +255,12 @@ public class RunInjectFreight {
 			for (Map.Entry<String, Long> entry : tripTypeCounts.entrySet()) {
 				writer.write(String.format("%s;%d%n", entry.getKey(), entry.getValue()));
 			}
+		}
+	}
+
+	private static void snapUnassignedEndpoint(Activity activity, Network truckNetwork) {
+		if (activity.getLinkId() == null) {
+			activity.setLinkId(NetworkUtils.getNearestLink(truckNetwork, activity.getCoord()).getId());
 		}
 	}
 
