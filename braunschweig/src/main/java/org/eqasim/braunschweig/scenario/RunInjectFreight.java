@@ -20,6 +20,7 @@ import org.apache.logging.log4j.Logger;
 import org.eqasim.braunschweig.BraunschweigConfigurator;
 import org.eqasim.braunschweig.mode_choice.BraunschweigModeChoiceModule;
 import org.eqasim.core.components.config.EqasimConfigGroup;
+import org.eqasim.core.misc.BooleanOption;
 import org.eqasim.core.scenario.preparation.RoadModeConnectivity;
 import org.matsim.api.core.v01.Coord;
 import org.matsim.api.core.v01.Id;
@@ -100,7 +101,7 @@ public class RunInjectFreight {
 
 		double pce = cmd.getOption("truck-pce").map(Double::parseDouble).orElse(3.5);
 		double maxVelocityKmh = cmd.getOption("truck-max-velocity-kmh").map(Double::parseDouble).orElse(80.0);
-		boolean respectTruckAccess = cmd.getOption("respect-truck-access").map(Boolean::parseBoolean).orElse(false);
+		boolean respectTruckAccess = BooleanOption.read(cmd, "respect-truck-access");
 		double boundaryMinimumCapacityVehiclesPerHour = cmd.getOption("boundary-link-minimum-capacity-veh-per-h")
 				.map(Double::parseDouble).orElse(DEFAULT_BOUNDARY_LINK_MINIMUM_CAPACITY_VEHICLES_PER_HOUR);
 		double boundaryMaximumDistanceMeters = cmd.getOption("boundary-link-maximum-distance-m")

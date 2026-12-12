@@ -4,10 +4,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.network.Link;
 import org.matsim.api.core.v01.network.Network;
@@ -40,7 +43,7 @@ public final class RunWriteOsmRoadInputs {
 		if (command.hasOption("lane-rows")) {
 			String file = localFilename(command.getOptionStrict("lane-file"));
 			Path rows = directory.resolve(localFilename(command.getOptionStrict("lane-rows")));
-			new LanesWriter(readLanes(network, rows)).write(directory.resolve(file).toString());
+			new LanesWriter(readLanes(network, rows, config.qsim().getMainModes())).write(directory.resolve(file).toString());
 			config.network().setLaneDefinitionsFile(file);
 			config.qsim().setUseLanes(true);
 		}
@@ -63,7 +66,7 @@ public final class RunWriteOsmRoadInputs {
 
 	private record Branch(double representedLanes, double startDistance, double capacityFraction, List<Id<Link>> successors) {}
 
-	private static Lanes readLanes(Network network, Path path) throws IOException {
+	private static Lanes readLanes(Network network, Path path, Collection<String> routedModes) throws IOException {
 		Map<Link, List<Branch>> groups = new LinkedHashMap<>();
 		for (String line : Files.readAllLines(path)) {
 			String[] fields = line.split("\t", -1);
@@ -76,6 +79,10 @@ public final class RunWriteOsmRoadInputs {
 			double fraction = positiveNumber(fields[3]);
 			if (start > link.getLength()) {
 				throw new IllegalArgumentException("OSM lane starts beyond link " + link.getId());
+			}
+			// A mapped pocket can span the whole link. Keep a numerically distinct root for the native lane graph.
+			if (start == link.getLength()) {
+				start = Math.nextDown(start);
 			}
 			List<Id<Link>> successors = new ArrayList<>();
 			for (int i = 4; i < fields.length; i++) {
@@ -100,6 +107,14 @@ public final class RunWriteOsmRoadInputs {
 			if (Math.abs(fraction - 1.0) > 1e-9
 					|| branches.stream().anyMatch(branch -> branch.startDistance() != branches.getFirst().startDistance())) {
 				throw new IllegalArgumentException("OSM lanes must preserve total capacity and share a split point on " + link.getId());
+			}
+			Set<Id<Link>> covered = new HashSet<>();
+			branches.forEach(branch -> covered.addAll(branch.successors()));
+			for (Link out : link.getToNode().getOutLinks().values()) {
+				if (!covered.contains(out.getId()) && routedModes.stream().anyMatch(mode ->
+						link.getAllowedModes().contains(mode) && out.getAllowedModes().contains(mode))) {
+					throw new IllegalArgumentException("OSM lanes on " + link.getId() + " omit routable successor " + out.getId());
+				}
 			}
 			double capacityPerHour = link.getCapacity() * 3600.0 / network.getCapacityPeriod();
 			var assignment = factory.createLanesToLinkAssignment(link.getId());

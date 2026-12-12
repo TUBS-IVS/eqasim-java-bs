@@ -55,7 +55,7 @@ public class ActivityWriter {
 				String.valueOf(activity.x), //
 				String.valueOf(activity.y), //
 				Objects.toString(activity.facilityId, ""), //
-				activity.linkId.toString(), //
+				Objects.toString(activity.linkId, ""), //
 		});
 	}
 }

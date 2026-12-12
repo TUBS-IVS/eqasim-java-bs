@@ -16,6 +16,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.eqasim.core.analysis.activities.ActivityItem;
 import org.eqasim.core.analysis.activities.ActivityWriter;
+import org.eqasim.core.components.travel_time.TravelTimeRecorder;
 import org.eqasim.core.scenario.cutter.network.RoadNetwork;
 import org.matsim.api.core.v01.Coord;
 import org.matsim.api.core.v01.Id;
@@ -74,6 +75,9 @@ public class OsmRoadInputsIntegrationTest {
 		assertEquals(10, approach.getFreespeed(1800), 0);
 		var roadNetwork = new RoadNetwork(scenario.getNetwork(), config.network());
 		assertEquals(2, roadNetwork.getLinks().get(approach.getId()).getFreespeed(900), 0);
+		var recorded = new TravelTimeRecorder(roadNetwork, 0, 2700, 900).getTravelTime();
+		assertEquals(50, recorded.getLinkTravelTime(approach, 900, null, null), 0);
+		assertEquals(10, recorded.getLinkTravelTime(approach, 1800, null, null), 0);
 
 		Network trucks = NetworkUtils.createNetwork(config);
 		new TransportModeNetworkFilter(scenario.getNetwork()).filter(trucks, Set.of("truck"));
@@ -103,7 +107,9 @@ public class OsmRoadInputsIntegrationTest {
 		Path path = temporaryFolder.newFolder().toPath().resolve("activities.csv");
 		var freight = new ActivityItem(Id.createPersonId("truck"), 0, "freight_start", 0, 1000, 100, 200,
 				null, Id.createLinkId("start"));
-		new ActivityWriter(List.of(freight), ";").write(path.toString());
+		var unlinked = new ActivityItem(Id.createPersonId("other"), 0, "freight_end", 0, 1000, 100, 200, null, null);
+		new ActivityWriter(List.of(unlinked, freight), ";").write(path.toString());
+		assertEquals("other;0;freight_end;0.0;1000.0;100.0;200.0;;", Files.readAllLines(path).get(1));
 		assertEquals("truck;0;freight_start;0.0;1000.0;100.0;200.0;;start", Files.readAllLines(path).getLast());
 	}
 
@@ -115,6 +121,31 @@ public class OsmRoadInputsIntegrationTest {
 					() -> writeRoadInputs(prepared, "approach\t2\t30\t1\t" + successor + "\n"));
 			assertTrue(error.getMessage(), error.getMessage().contains(successor));
 		}
+	}
+
+	@Test
+	public void fullLengthSplitKeepsAUniqueEntryLane() throws Exception {
+		Path prepared = writeScenario();
+		writeRoadInputs(prepared, "approach\t1\t100\t0.5\tthrough\napproach\t1\t100\t0.5\tbus-only\n");
+		Scenario scenario = ScenarioUtils.loadScenario(ConfigUtils.loadConfig(prepared.resolve("config.xml").toString()));
+		var lanes = scenario.getLanes().getLanesToLinkAssignments().get(Id.createLinkId("approach")).getLanes();
+		assertEquals(1, lanes.values().stream().filter(l -> l.getStartsAtMeterFromLinkEnd() == 100).count());
+	}
+
+	@Test
+	public void writerRejectsAnOmittedTruckMovement() throws Exception {
+		Path prepared = writeScenario();
+		var error = assertThrows(IllegalArgumentException.class,
+				() -> writeRoadInputs(prepared, "approach\t2\t30\t1\tbus-only\n"));
+		assertTrue(error.getMessage(), error.getMessage().contains("through"));
+	}
+
+	@Test
+	public void invalidFreightAccessFlagFailsBeforeReadingInputs() {
+		var error = assertThrows(IllegalArgumentException.class, () -> RunInjectFreight.main(new String[] {
+				"--config-path", "unused", "--freight-csv-path", "unused", "--summary-path", "unused",
+				"--respect-truck-access", "yes"}));
+		assertTrue(error.getMessage(), error.getMessage().contains("respect-truck-access"));
 	}
 
 	private static void writeRoadInputs(Path directory, String laneRows) throws Exception {

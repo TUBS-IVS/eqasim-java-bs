@@ -44,6 +44,7 @@ import org.eqasim.core.simulation.EqasimConfigurator;
 import org.eqasim.core.simulation.termination.EqasimTerminationConfigGroup;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
+import org.eqasim.core.misc.BooleanOption;
 import org.matsim.core.config.CommandLine;
 import org.matsim.core.config.CommandLine.ConfigurationException;
 import org.matsim.core.config.Config;
@@ -103,6 +104,7 @@ public class RunScenarioCutter {
 				.requireOptions(REQUIRED_ARGS) //
 				.allowOptions(OPTIONAL_ARGS) //
 				.build();
+		boolean cleanRoadModes = BooleanOption.read(cmd, "clean-enriched-road-modes");
 
 		// Load some configuration
 		String prefix = cmd.getOption("prefix").orElse("");
@@ -216,7 +218,7 @@ public class RunScenarioCutter {
 		MinimumNetworkFinder minimumNetworkFinder = new MinimumNetworkFinder(extent, roadNetwork, numberOfThreads, 20);
 		NetworkCutter networkCutter = new NetworkCutter(extent, scenario, minimumNetworkFinder);
 		networkCutter.run(scenario.getNetwork());
-		if (cmd.getOption("clean-enriched-road-modes").map(Boolean::parseBoolean).orElse(false)) {
+		if (cleanRoadModes) {
 			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "truck");
 		}
 

@@ -5,6 +5,7 @@ import org.eqasim.core.scenario.preparation.FacilityPlacement.OSMFacilityPlaceme
 import org.matsim.api.core.v01.Scenario;
 import org.matsim.api.core.v01.network.Link;
 import org.matsim.api.core.v01.network.Network;
+import org.eqasim.core.misc.BooleanOption;
 import org.matsim.core.config.CommandLine;
 import org.matsim.core.config.CommandLine.ConfigurationException;
 import org.matsim.core.config.ConfigUtils;
@@ -26,13 +27,14 @@ public class RunPreparation {
 						"output-population-path", "input-network-path", "output-network-path") //
 				.allowOptions("threads", "batch-size", "clean-enriched-road-modes") //
 				.build();
+		boolean cleanRoadModes = BooleanOption.read(cmd, "clean-enriched-road-modes");
 
 		// Load data
 		Scenario scenario = ScenarioUtils.createScenario(ConfigUtils.createConfig());
 		new MatsimFacilitiesReader(scenario).readFile(cmd.getOptionStrict("input-facilities-path"));
 		new MatsimNetworkReader(scenario.getNetwork()).readFile(cmd.getOptionStrict("input-network-path"));
 		new PopulationReader(scenario).readFile(cmd.getOptionStrict("input-population-path"));
-		if (cmd.getOption("clean-enriched-road-modes").map(Boolean::parseBoolean).orElse(false)) {
+		if (cleanRoadModes) {
 			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "car");
 			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "car_passenger");
 			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "truck");
