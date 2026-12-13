@@ -3,6 +3,9 @@ package org.eqasim.core.standalone_mode_choice;
 import java.io.File;
 import java.io.IOException;
 import java.util.Objects;
+import java.util.Optional;
+
+import com.google.inject.multibindings.OptionalBinder;
 
 import org.eqasim.core.simulation.mode_choice.filters.FilteredTripCounter;
 import org.eqasim.core.simulation.mode_choice.filters.FilteredTripsModule;
@@ -24,6 +27,7 @@ import com.google.inject.Singleton;
 public class StandaloneModeChoiceModule extends AbstractModule {
     @Override
     public void install() {
+        OptionalBinder.newOptionalBinder(binder(), StandaloneModeChoicePerformer.AfterChoice.class);
         StandaloneModeChoiceConfigGroup configGroup = (StandaloneModeChoiceConfigGroup) getConfig().getModules()
                 .get(StandaloneModeChoiceConfigGroup.GROUP_NAME);
 
@@ -66,12 +70,14 @@ public class StandaloneModeChoiceModule extends AbstractModule {
             Provider<DiscreteModeChoiceModel> discreteModeChoiceModelProvider,
             FilteredTripCounter filteredTripCounter, Population population,
             OutputDirectoryHierarchy outputDirectoryHierarchy, Scenario scenario,
-            StandaloneModeChoiceConfigGroup configGroup) {
+            StandaloneModeChoiceConfigGroup configGroup, Optional<StandaloneModeChoicePerformer.AfterChoice> afterChoice) {
         int numberOfThreads = getConfig().global().getNumberOfThreads();
         long randomSeed = getConfig().global().getRandomSeed();
 
-        return new StandaloneModeChoicePerformer(discreteModeChoiceModelProvider, filteredTripCounter,
+        var performer = new StandaloneModeChoicePerformer(discreteModeChoiceModelProvider, filteredTripCounter,
                 configGroup, population, numberOfThreads, randomSeed, outputDirectoryHierarchy, scenario);
+        performer.setAfterChoice(afterChoice);
+        return performer;
     }
 
     @Provides

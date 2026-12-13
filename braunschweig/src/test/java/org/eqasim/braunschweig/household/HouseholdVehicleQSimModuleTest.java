@@ -412,6 +412,40 @@ public class HouseholdVehicleQSimModuleTest {
     assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
   }
 
+  @Test
+  public void returnUsesUpdatedLinkTimesBeforeASecondDriverCanDepart() {
+    var plan = driver("A", FIRST);
+    roundTrip(plan, FIRST, 100, 100, 400);
+    var coordinator = new HouseholdCoordinator(scenario, false, (person, denied, prices) -> {
+      throw new AssertionError();
+    });
+    coordinator.refresh(plan, (link, time, person, vehicle) -> time >= 400 ? 150 : 100);
+    assertEquals(300, ((Leg) plan.getPlanElements().get(3)).getTravelTime().seconds(), 0);
+    assertEquals(200, ((Leg) plan.getPlanElements().get(1)).getRoute().getTravelTime().seconds(), 0);
+  }
+
+  @Test
+  public void coordinatorRepairsRouteIdsBeforeAnActualLateHandover() {
+    household.getVehicleIds().clear();
+    household.addVehicleId(FIRST);
+    household.getAttributes().putAttribute("householdVehicleCountV1", 1);
+    roundTrip(driver("A", FIRST), FIRST, 100, 100, 400);
+    roundTrip(driver("B", SECOND), SECOND, 600, 600, 900);
+    for (var person : scenario.getPopulation().getPersons().values()) {
+      person.getAttributes().putAttribute("hasLicense", "yes");
+      person.getAttributes().putAttribute("age", 40);
+      person.getAttributes().putAttribute("carAvailability", "some");
+    }
+    new HouseholdCoordinator(scenario, false, (person, denied, prices) -> {
+      throw new AssertionError("The scheduled handover fits without re-evaluating modes");
+    }).coordinate();
+    run(true);
+    assertEquals(List.of("A", "B"), homeDrivers());
+    assertEquals(603, homeEntries().get(1).getTime(), 0);
+    assertTrue(homeEntries().stream().allMatch(event -> event.getVehicleId().equals(FIRST)));
+    assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
+  }
+
   private void switchCars() {
     Plan plan = driver("A", FIRST);
     roundTrip(plan, FIRST, 100, 100, 400);

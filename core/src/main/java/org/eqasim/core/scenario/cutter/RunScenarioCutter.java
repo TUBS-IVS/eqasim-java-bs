@@ -195,7 +195,7 @@ public class RunScenarioCutter {
 		cleanHouseholds.run(scenario.getHouseholds());
 
 		// .. and make vehicles consistent
-		CleanVehicles cleanVehicles = new CleanVehicles(scenario.getPopulation());
+		CleanVehicles cleanVehicles = new CleanVehicles(scenario.getPopulation(), scenario.getHouseholds());
 		cleanVehicles.run(scenario.getVehicles());
 
 		// Cut transit

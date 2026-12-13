@@ -38,6 +38,18 @@ import org.matsim.core.utils.misc.Counter;
 import com.google.inject.Provider;
 
 public class StandaloneModeChoicePerformer {
+    /** Regional coordination after all worker plans are complete, before they are serialized. */
+    @FunctionalInterface
+    public interface AfterChoice {
+        void coordinate();
+    }
+
+    private java.util.Optional<AfterChoice> afterChoice = java.util.Optional.empty();
+
+    void setAfterChoice(java.util.Optional<AfterChoice> afterChoice) {
+        this.afterChoice = afterChoice;
+    }
+
 
     private static final Logger logger = LogManager.getLogger(StandaloneModeChoicePerformer.class);
 
@@ -134,6 +146,7 @@ public class StandaloneModeChoicePerformer {
         logger.info("Standalone mode choice: " + filteredTripCounter.summary()
                 + " (persons without a valid alternative are not counted)");
 
+        afterChoice.ifPresent(AfterChoice::coordinate);
         String outputPlansName = outputDirectoryHierarchy.getOutputFilename("output_plans.xml.gz");
         new PopulationWriter(population).write(outputPlansName);
         ConfigUtils.writeConfig(scenario.getConfig(), this.outputDirectoryHierarchy.getOutputFilename("output_config.xml"));

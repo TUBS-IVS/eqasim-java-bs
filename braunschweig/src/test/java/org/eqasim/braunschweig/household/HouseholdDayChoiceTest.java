@@ -346,7 +346,11 @@ public class HouseholdDayChoiceTest {
 	}
 
 	private static Plan day() {
-		Person person = PopulationUtils.getFactory().createPerson(Id.createPersonId("driver"));
+		return day("driver");
+	}
+
+	private static Plan day(String id) {
+		Person person = PopulationUtils.getFactory().createPerson(Id.createPersonId(id));
 		PersonUtils.setAge(person, 37);
 		person.getAttributes().putAttribute("carAvailability", "all");
 		person.getAttributes().putAttribute("carPassengerAvailability", "none");
@@ -381,7 +385,58 @@ public class HouseholdDayChoiceTest {
 		return injector(standalone, true);
 	}
 
+	@Test
+	public void configuredCoordinatorUsesRealDmcAndRechecksTheNextRound() throws Exception {
+		var injector = injector(false, true, true);
+		var scenario = injector.getInstance(Scenario.class);
+		var households = scenario.getHouseholds();
+		var household = households.getFactory().createHousehold(Id.create(1, org.matsim.households.Household.class));
+		household.getAttributes().putAttribute("householdVehicleCountV1", 1);
+		households.getHouseholds().put(household.getId(), household);
+		var fleet = scenario.getVehicles();
+		var type = fleet.getFactory().createVehicleType(Id.create("car_petrol", org.matsim.vehicles.VehicleType.class));
+		fleet.addVehicleType(type);
+		var car = fleet.getFactory().createVehicle(Id.createVehicleId("shared"), type);
+		fleet.addVehicle(car);
+		household.addVehicleId(car.getId());
+		var choice = injector.getInstance(HouseholdDayChoice.class);
+		for (String id : List.of("A", "B")) {
+			var input = day(id);
+			var person = input.getPerson();
+			person.getAttributes().putAttribute("hasLicense", "yes");
+			scenario.getPopulation().addPerson(person);
+			household.addMemberId(person.getId());
+			var proposal = choice.evaluate(person, input, Set.of(), Map.of()).plan();
+			assertEquals(List.of("car", "car", "car", "car"), modes(proposal));
+			person.addPlan(proposal);
+			person.setSelectedPlan(proposal);
+		}
+		var coordinator = injector.getInstance(HouseholdCoordinator.class);
+		for (int round = 0; round < 2; round++) {
+			coordinator.coordinate();
+			int[] uses = new int[4];
+			for (var person : scenario.getPopulation().getPersons().values()) {
+				var trips = TripStructureUtils.getTrips(person.getSelectedPlan());
+				assertEquals(4, trips.size());
+				for (int i = 0; i < trips.size(); i++) {
+					for (Leg leg : trips.get(i).getLegsOnly()) {
+						if (leg.getMode().equals("car")) {
+							uses[i]++;
+							assertEquals(car.getId(), ((org.matsim.core.population.routes.NetworkRoute)
+									leg.getRoute()).getVehicleId());
+						}
+					}
+				}
+			}
+			org.junit.Assert.assertArrayEquals(new int[] {1, 1, 1, 1}, uses);
+		}
+	}
+
 	private Injector injector(boolean standalone, boolean cap) throws Exception {
+		return injector(standalone, cap, false);
+	}
+
+	private Injector injector(boolean standalone, boolean cap, boolean sharing) throws Exception {
 		CommandLine cmd = new CommandLine.Builder(new String[0]).allowAnyOption(true).build();
 		BraunschweigConfigurator configurator = new BraunschweigConfigurator(cmd);
 		Config config = ConfigUtils.createConfig();
@@ -406,6 +461,9 @@ public class HouseholdDayChoiceTest {
 		parking.setEnabled("true");
 		parking.setTariffsPath(resource("/parking/parking_tariffs_fixture.json"));
 		config.addModule(parking);
+		if (sharing) {
+			config.addModule(new HouseholdVehicleConfigGroup());
+		}
 		configurator.updateConfig(config);
 		DiscreteModeChoiceConfigGroup dmc = DiscreteModeChoiceConfigGroup.getOrCreate(config);
 		List<String> constraints = new ArrayList<>(dmc.getTripConstraints());
