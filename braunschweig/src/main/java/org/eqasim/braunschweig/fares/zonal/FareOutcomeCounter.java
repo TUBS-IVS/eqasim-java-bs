@@ -5,6 +5,8 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
+import org.eqasim.braunschweig.household.HouseholdDayChoice;
+
 import com.google.inject.Singleton;
 
 /** Thread-safe per-iteration counts of fare quote outcomes (replanning quotes trips in parallel). */
@@ -13,7 +15,9 @@ public final class FareOutcomeCounter {
 	private final ConcurrentHashMap<String, LongAdder> counts = new ConcurrentHashMap<>();
 
 	public void record(String outcome) {
-		counts.computeIfAbsent(outcome, key -> new LongAdder()).increment();
+		if (!HouseholdDayChoice.isEvaluating()) {
+			counts.computeIfAbsent(outcome, key -> new LongAdder()).increment();
+		}
 	}
 
 	/** Sorted copy of the current counts; the counter is empty afterwards. */
