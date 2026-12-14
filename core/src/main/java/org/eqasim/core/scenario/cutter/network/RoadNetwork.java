@@ -11,6 +11,7 @@ import org.matsim.api.core.v01.network.Link;
 import org.matsim.api.core.v01.network.Network;
 import org.matsim.api.core.v01.network.NetworkFactory;
 import org.matsim.api.core.v01.network.Node;
+import org.matsim.core.config.groups.NetworkConfigGroup;
 import org.matsim.core.network.LinkQuadTree;
 import org.matsim.core.network.NetworkUtils;
 import org.matsim.core.network.SearchableNetwork;
@@ -22,7 +23,11 @@ public class RoadNetwork implements Network, SearchableNetwork {
 	private Network delegate;
 
 	public RoadNetwork(Network network) {
-		delegate = NetworkUtils.createNetwork();
+		this(network, new NetworkConfigGroup());
+	}
+
+	public RoadNetwork(Network network, NetworkConfigGroup config) {
+		delegate = NetworkUtils.createNetwork(config);
 		new TransportModeNetworkFilter(network).filter(delegate, Collections.singleton(TransportMode.car));
 	}
 

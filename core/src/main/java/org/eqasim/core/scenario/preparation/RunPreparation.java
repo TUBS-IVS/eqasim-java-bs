@@ -5,6 +5,7 @@ import org.eqasim.core.scenario.preparation.FacilityPlacement.OSMFacilityPlaceme
 import org.matsim.api.core.v01.Scenario;
 import org.matsim.api.core.v01.network.Link;
 import org.matsim.api.core.v01.network.Network;
+import org.eqasim.core.misc.BooleanOption;
 import org.matsim.core.config.CommandLine;
 import org.matsim.core.config.CommandLine.ConfigurationException;
 import org.matsim.core.config.ConfigUtils;
@@ -24,14 +25,20 @@ public class RunPreparation {
 		CommandLine cmd = new CommandLine.Builder(args) //
 				.requireOptions("input-facilities-path", "output-facilities-path", "input-population-path",
 						"output-population-path", "input-network-path", "output-network-path") //
-				.allowOptions("threads", "batch-size") //
+				.allowOptions("threads", "batch-size", "clean-enriched-road-modes") //
 				.build();
+		boolean cleanRoadModes = BooleanOption.read(cmd, "clean-enriched-road-modes");
 
 		// Load data
 		Scenario scenario = ScenarioUtils.createScenario(ConfigUtils.createConfig());
 		new MatsimFacilitiesReader(scenario).readFile(cmd.getOptionStrict("input-facilities-path"));
 		new MatsimNetworkReader(scenario.getNetwork()).readFile(cmd.getOptionStrict("input-network-path"));
 		new PopulationReader(scenario).readFile(cmd.getOptionStrict("input-population-path"));
+		if (cleanRoadModes) {
+			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "car");
+			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "car_passenger");
+			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "truck");
+		}
 
 		// Assign links to facilities
 		int numberOfThreads = cmd.getOption("threads").map(Integer::parseInt)

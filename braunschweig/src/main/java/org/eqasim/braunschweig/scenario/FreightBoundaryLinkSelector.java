@@ -24,7 +24,7 @@ import org.matsim.core.utils.geometry.CoordUtils;
  * queued on that street. This class replaces that rule for boundary endpoints:
  * </p>
  * <ul>
- * <li>only car links with at least a configured capacity (veh/h) are candidates: a long-distance truck
+ * <li>only links permitting the selected mode and meeting the configured capacity (veh/h) are candidates: a long-distance truck
  * crosses the cordon on a major road, and a low-capacity street cannot carry the boundary flow. On the
  * Braunschweig network 1000 veh/h admits exactly the motorway, trunk and primary classes (measured
  * with {@code scripts/measure_freight_boundary_links.py} in eqasim-bs);</li>
@@ -57,6 +57,11 @@ public final class FreightBoundaryLinkSelector {
 	 */
 	public FreightBoundaryLinkSelector(Network network, double minimumCapacityVehiclesPerHour,
 			double maximumDistanceMeters) {
+		this(network, minimumCapacityVehiclesPerHour, maximumDistanceMeters, TransportMode.car);
+	}
+
+	FreightBoundaryLinkSelector(Network network, double minimumCapacityVehiclesPerHour,
+			double maximumDistanceMeters, String mode) {
 		if (!(minimumCapacityVehiclesPerHour >= 0.0) || Double.isInfinite(minimumCapacityVehiclesPerHour)) {
 			throw new IllegalArgumentException("minimumCapacityVehiclesPerHour must be a non-negative finite number, got "
 					+ minimumCapacityVehiclesPerHour);
@@ -75,7 +80,7 @@ public final class FreightBoundaryLinkSelector {
 		double maxY = Double.NEGATIVE_INFINITY;
 		double vehiclesPerHourPerCapacityUnit = 3600.0 / network.getCapacityPeriod();
 		for (Link link : network.getLinks().values()) {
-			if (!link.getAllowedModes().contains(TransportMode.car)
+			if (!link.getAllowedModes().contains(mode)
 					|| link.getCapacity() * vehiclesPerHourPerCapacityUnit < minimumCapacityVehiclesPerHour) {
 				continue;
 			}
@@ -103,7 +108,7 @@ public final class FreightBoundaryLinkSelector {
 		}
 	}
 
-	/** Number of links eligible as boundary links (car mode and at least the minimum capacity). */
+	/** Number of links eligible for the selected mode and minimum capacity. */
 	public int getCandidateLinkCount() {
 		return candidateLinkCount;
 	}

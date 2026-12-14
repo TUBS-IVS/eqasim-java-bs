@@ -112,7 +112,7 @@ public class TravelTimeRecorder implements LinkEnterEventHandler, LinkLeaveEvent
 
 			for (int i = 0; i < numberOfBins; i++) {
 				if (linkTraversalCounts.get(i) == 0) {
-					values.add(Math.max(1.0, link.getLength() / link.getFreespeed()));
+					values.add(Math.max(1.0, link.getLength() / link.getFreespeed(startTime + i * interval)));
 				} else {
 					values.add(Math.max(1.0, linkCumulativeTraversalTimes.get(i) / linkTraversalCounts.get(i)));
 				}
