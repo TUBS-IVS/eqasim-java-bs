@@ -219,6 +219,11 @@ public class RunScenarioCutter {
 		NetworkCutter networkCutter = new NetworkCutter(extent, scenario, minimumNetworkFinder);
 		networkCutter.run(scenario.getNetwork());
 		if (cleanRoadModes) {
+			for (String mode : new String[] {"car", "car_passenger"}) {
+				if (RoadModeConnectivity.hasTurnRestrictions(scenario.getNetwork(), mode)) {
+					RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), mode);
+				}
+			}
 			RoadModeConnectivity.retainRoutableComponent(scenario.getNetwork(), "truck");
 		}
 
