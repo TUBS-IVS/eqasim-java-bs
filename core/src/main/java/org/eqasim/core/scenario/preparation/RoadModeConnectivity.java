@@ -4,6 +4,7 @@ import java.util.Set;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.matsim.api.core.v01.network.Network;
+import org.matsim.core.config.groups.NetworkConfigGroup;
 import org.matsim.core.network.NetworkUtils;
 import org.matsim.core.network.algorithms.MultimodalNetworkCleaner;
 import org.matsim.core.network.algorithms.TransportModeNetworkFilter;
@@ -29,7 +30,10 @@ public final class RoadModeConnectivity {
 		if (hasTurnRestrictions(network, mode)) {
 			// Clean the same restricted subgraph as MATSim routing. Collapsing turn states on the
 			// full graph can bring back links that are reachable only for another mode.
-			Network filtered = NetworkUtils.createNetwork();
+			var settings = new NetworkConfigGroup();
+			// The mode filter copies any speed changes along with the links.
+			settings.setTimeVariantNetwork(!NetworkUtils.getNetworkChangeEvents(network).isEmpty());
+			Network filtered = NetworkUtils.createNetwork(settings);
 			new TransportModeNetworkFilter(network).filter(filtered, Set.of(mode));
 			NetworkUtils.cleanNetwork(filtered, Set.of(mode));
 			for (var link : network.getLinks().values()) {

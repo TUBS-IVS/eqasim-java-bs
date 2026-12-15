@@ -9,6 +9,8 @@ import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.network.Link;
 import org.matsim.api.core.v01.network.Network;
 import org.matsim.api.core.v01.network.Node;
+import org.matsim.core.config.groups.NetworkConfigGroup;
+import org.matsim.core.network.NetworkChangeEvent;
 import org.matsim.core.network.NetworkUtils;
 
 public class RoadModeConnectivityTest {
@@ -88,5 +90,34 @@ public class RoadModeConnectivityTest {
     Assert.assertTrue(NetworkUtils.getDisallowedNextLinks(xy)
         .getDisallowedLinkSequences("truck").contains(List.of(yx.getId())));
     Assert.assertEquals(9, network.getLinks().size());
+  }
+
+  @Test
+  public void modeFilterPreservesScheduledSpeedChangesAlongsideTurnRestrictions() {
+    var settings = new NetworkConfigGroup();
+    settings.setTimeVariantNetwork(true);
+    Network network = NetworkUtils.createNetwork(settings);
+    Node a = NetworkUtils.createAndAddNode(network, Id.createNodeId("a"), new Coord(0, 0));
+    Node b = NetworkUtils.createAndAddNode(network, Id.createNodeId("b"), new Coord(100, 0));
+    Node c = NetworkUtils.createAndAddNode(network, Id.createNodeId("c"), new Coord(0, 100));
+    Link ab = link(network, "ab", a, b);
+    Link ba = link(network, "ba", b, a);
+    link(network, "bc", b, c);
+    link(network, "ca", c, a);
+    link(network, "cb", c, b);
+    NetworkUtils.addDisallowedNextLinks(ab, "car", List.of(ba.getId()));
+    var change = new NetworkChangeEvent(3600);
+    change.addLink(ab);
+    change.setFreespeedChange(new NetworkChangeEvent.ChangeValue(
+        NetworkChangeEvent.ChangeType.ABSOLUTE_IN_SI_UNITS, 5));
+    NetworkUtils.addNetworkChangeEvent(network, change);
+
+    RoadModeConnectivity.retainRoutableComponent(network, "car");
+
+    Assert.assertEquals(1, NetworkUtils.getNetworkChangeEvents(network).size());
+    Assert.assertEquals(10, ab.getFreespeed(3599), 1e-6);
+    Assert.assertEquals(5, ab.getFreespeed(3601), 1e-6);
+    Assert.assertTrue(NetworkUtils.getDisallowedNextLinks(ab)
+        .getDisallowedLinkSequences("car").contains(List.of(ba.getId())));
   }
 }
