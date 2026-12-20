@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,16 +38,20 @@ import org.eqasim.core.scenario.cutter.transit.TransitScheduleCutter.StopBreakdo
 import org.eqasim.core.scenario.cutter.transit.TransitVehiclesCutter;
 import org.eqasim.core.scenario.routing.PopulationRouter;
 import org.eqasim.core.scenario.routing.PopulationRouterModule;
+import org.eqasim.core.scenario.preparation.RoadModeConnectivity;
 import org.eqasim.core.scenario.validation.ScenarioValidator;
 import org.eqasim.core.scenario.validation.VehiclesValidator;
 import org.eqasim.core.simulation.EqasimConfigurator;
 import org.eqasim.core.simulation.termination.EqasimTerminationConfigGroup;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
+import org.matsim.api.core.v01.network.Link;
+import org.eqasim.core.misc.BooleanOption;
 import org.matsim.core.config.CommandLine;
 import org.matsim.core.config.CommandLine.ConfigurationException;
 import org.matsim.core.config.Config;
 import org.matsim.core.config.ConfigUtils;
+import org.matsim.core.router.TripStructureUtils;
 import org.matsim.core.scenario.ScenarioUtils;
 import org.matsim.core.utils.timing.TimeInterpretationModule;
 import org.matsim.pt.transitSchedule.api.TransitLine;
@@ -68,7 +73,7 @@ public class RunScenarioCutter {
 	public static final Collection<String> REQUIRED_ARGS = Set.of("config-path", "output-path", "extent-path");
 	public static final Collection<String> OPTIONAL_ARGS = Set.of("threads", "prefix", "extent-attribute",
 			"extent-value", "plans-path", "events-path", SKIP_ROUTING, TRANSIT_CUT_MODE,
-			TRANSIT_HUB_STOP_NAMES_PATH, EqasimConfigurator.CONFIGURATOR);
+			TRANSIT_HUB_STOP_NAMES_PATH, EqasimConfigurator.CONFIGURATOR, "clean-enriched-road-modes");
 
 	/**
 	 * The transit cut mode of the command line; refuses a hub stop names file outside the kept-stops mode, which
@@ -102,6 +107,7 @@ public class RunScenarioCutter {
 				.requireOptions(REQUIRED_ARGS) //
 				.allowOptions(OPTIONAL_ARGS) //
 				.build();
+		boolean cleanRoadModes = BooleanOption.read(cmd, "clean-enriched-road-modes");
 
 		// Load some configuration
 		String prefix = cmd.getOption("prefix").orElse("");
@@ -148,7 +154,7 @@ public class RunScenarioCutter {
 		scenarioValidator.checkScenario(scenario);
 
 		// Prepare road network
-		RoadNetwork roadNetwork = new RoadNetwork(scenario.getNetwork());
+		RoadNetwork roadNetwork = new RoadNetwork(scenario.getNetwork(), config.network());
 
 		// Optionally, load travel time
 		Optional<RecordedTravelTime> travelTime = Optional.empty();
@@ -214,7 +220,7 @@ public class RunScenarioCutter {
 		// Cut network
 		MinimumNetworkFinder minimumNetworkFinder = new MinimumNetworkFinder(extent, roadNetwork, numberOfThreads, 20);
 		NetworkCutter networkCutter = new NetworkCutter(extent, scenario, minimumNetworkFinder);
-		networkCutter.run(scenario.getNetwork());
+		cutNetwork(scenario, networkCutter, roadNetwork, cleanRoadModes);
 
 		// "Cut" config
 		// (we need to reload it, because it has become locked at this point)
@@ -247,6 +253,57 @@ public class RunScenarioCutter {
 
 		// Summarise the transit cut after the final routing, which decides whether a collapsed trip walks
 		writeTransitCutSummary(transitCut, scenario, outputDirectory, prefix);
+	}
+
+	static void cutNetwork(Scenario scenario, NetworkCutter networkCutter, RoadNetwork originalRoads,
+			boolean cleanRoadModes) throws InterruptedException {
+		networkCutter.run(scenario.getNetwork());
+		if (!cleanRoadModes) {
+			return;
+		}
+
+		var network = scenario.getNetwork();
+		if (RoadModeConnectivity.hasTurnRestrictions(network, "car")) {
+			RoadModeConnectivity.retainRoutableComponent(network, "car");
+			checkCutCarAccess(scenario, originalRoads);
+		}
+		if (RoadModeConnectivity.hasTurnRestrictions(network, "car_passenger")) {
+			RoadModeConnectivity.retainRoutableComponent(network, "car_passenger");
+		}
+		RoadModeConnectivity.retainRoutableComponent(network, "truck");
+	}
+
+	private static void checkCutCarAccess(Scenario scenario, RoadNetwork originalRoads) {
+		// Preset boundary assignments cannot safely be moved to a different road.
+		var links = scenario.getNetwork().getLinks();
+		Set<Id<Link>> affectedLinks = new HashSet<>();
+		int facilities = 0;
+		for (var facility : scenario.getActivityFacilities().getFacilities().values()) {
+			var id = facility.getLinkId();
+			Link link = links.get(id);
+			if ((link == null || !link.getAllowedModes().contains("car")) && originalRoads.getLinks().containsKey(id)) {
+				affectedLinks.add(id);
+				facilities++;
+			}
+		}
+
+		// The input validator requires each non-stage activity to share its facility's link.
+		if (affectedLinks.isEmpty()) {
+			return;
+		}
+		long activities = 0;
+		for (var person : scenario.getPopulation().getPersons().values()) {
+			for (var plan : person.getPlans()) {
+				for (var activity : TripStructureUtils.getActivities(plan,
+						TripStructureUtils.StageActivityHandling.ExcludeStageActivities)) {
+					if (affectedLinks.contains(activity.getLinkId())) {
+						activities++;
+					}
+				}
+			}
+		}
+		throw new IllegalStateException("Post-cut car access lost for facilities=" + facilities + ", activities="
+				+ activities + ". Check the cut extent and access at link " + affectedLinks.iterator().next());
 	}
 
 	/**

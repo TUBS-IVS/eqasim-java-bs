@@ -61,7 +61,7 @@ public class StandaloneModeChoiceWorkerFailureTest {
 
 	/**
 	 * A model that interrupts its own thread and then fails: without a thread pool the worker runs on the caller's
-	 * thread, so ParallelProgress.close() in the performer's finally block is interrupted while joining.
+	 * thread, so the caller is interrupted when ParallelProgress.close() tries to join.
 	 */
 	private static final class InterruptingFailingModel implements DiscreteModeChoiceModel {
 		@Override
@@ -222,12 +222,14 @@ public class StandaloneModeChoiceWorkerFailureTest {
 
 	@Test(timeout = 60000)
 	public void anInterruptionWhileClosingTheProgressKeepsTheWorkerFailure() throws Throwable {
+		boolean[] interruptPending = new boolean[1];
 		Throwable[] failure = new Throwable[1];
 		Thread runner = new Thread(() -> {
 			try {
 				perform(0, InterruptingFailingModel::new);
 			} catch (Throwable error) {
 				failure[0] = error;
+				interruptPending[0] = Thread.currentThread().isInterrupted();
 			}
 		}, "standalone-mode-choice-test-main");
 		runner.setDaemon(false);
@@ -235,9 +237,16 @@ public class StandaloneModeChoiceWorkerFailureTest {
 		runner.join();
 
 		assertTrue(String.valueOf(failure[0]), failure[0] instanceof NullPointerException);
-		assertEquals(1, failure[0].getSuppressed().length);
-		// the interruption is not lost: it travels with the worker's failure as a suppressed exception
-		assertTrue(failure[0].getSuppressed()[0] instanceof InterruptedException);
+		assertTrue(failure[0].getMessage().startsWith("worker failure of"));
+		// If the progress thread already ended, join returns without waiting and leaves the interrupt pending.
+		// Otherwise join clears it and try-with-resources attaches the interruption to the worker failure.
+		Throwable[] suppressed = failure[0].getSuppressed();
+		if (interruptPending[0]) {
+			assertEquals(0, suppressed.length);
+		} else {
+			assertEquals(1, suppressed.length);
+			assertTrue(suppressed[0] instanceof InterruptedException);
+		}
 	}
 
 	@Test(timeout = 60000)

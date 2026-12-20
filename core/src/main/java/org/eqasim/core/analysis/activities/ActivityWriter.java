@@ -3,6 +3,7 @@ package org.eqasim.core.analysis.activities;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.Objects;
 
 import org.matsim.core.utils.io.IOUtils;
 
@@ -53,8 +54,8 @@ public class ActivityWriter {
 				String.valueOf(activity.endTime), //
 				String.valueOf(activity.x), //
 				String.valueOf(activity.y), //
-				activity.facilityId.toString(), //
-				activity.linkId.toString(), //
+				Objects.toString(activity.facilityId, ""), //
+				Objects.toString(activity.linkId, ""), //
 		});
 	}
 }
