@@ -140,24 +140,30 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 cars.add(new Car(id, evPricing && ("bev".equals(drive) || "phev".equals(drive))));
             }
             var drivers = new ArrayList<Day>();
-            var reprice = new HashSet<Id<Person>>();
+            var reconsider = new HashSet<Id<Person>>();
             var frozen = new HashSet<Id<Person>>();
-            boolean mixed = evPricing && cars.stream().map(Car::exempt).distinct().count() > 1;
             for (var member : home.getMemberIds()) {
                 var person = scenario.getPopulation().getPersons().get(member);
                 if (!members.add(member) || person == null) {
                     throw new IllegalStateException("Missing or duplicate household member " + member);
                 }
+                Object declared = person.getAttributes().getAttribute("householdId");
+                if (declared != null && !home.getId().toString().equals(declared.toString())) {
+                    throw new IllegalStateException("Resident " + member + " declares household " + declared
+                            + " but is listed in " + home.getId());
+                }
                 var plan = person.getSelectedPlan();
                 boolean drives = TripStructureUtils.getLegs(plan).stream()
                         .anyMatch(leg -> TransportMode.car.equals(leg.getMode()));
                 boolean innovating = initialChoice || (times != null && plan.getScore() == null);
-                if (mixed && innovating && eligible(person) && TripStructureUtils.getTrips(plan).stream().anyMatch(
-                        trip -> trip.getDestinationActivity().getAttributes()
-                                .getAttribute(ZoneParkingCarCostModel.ZONE_ATTRIBUTE) != null)) {
-                    reprice.add(member);
+                boolean personalPrice = defaultExempt(person);
+                if (evPricing && innovating && eligible(person)
+                        && cars.stream().anyMatch(car -> car.exempt() != personalPrice)
+                        && TripStructureUtils.getTrips(plan).stream()
+                                .anyMatch(trip -> HouseholdSchedule.hasZone(trip.getDestinationActivity()))) {
+                    reconsider.add(member);
                 }
-                if (drives || reprice.contains(member)) {
+                if (drives || reconsider.contains(member)) {
                     if (!innovating) {
                         frozen.add(member);
                     }
@@ -165,9 +171,13 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                         refresh(plan, times);
                     }
                     var assigned = new HashMap<Integer, Boolean>();
-                    if (mixed && !innovating) {
+                    if (evPricing && !innovating) {
                         int index = 0;
                         for (var trip : TripStructureUtils.getTrips(plan)) {
+                            if (!HouseholdSchedule.hasZone(trip.getDestinationActivity())) {
+                                index++;
+                                continue;
+                            }
                             for (var leg : trip.getLegsOnly()) {
                                 if (TransportMode.car.equals(leg.getMode()) && leg.getRoute() instanceof NetworkRoute r) {
                                     for (var car : cars) {
@@ -180,23 +190,35 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                             index++;
                         }
                     }
-                    drivers.add(schedule.read(plan, 0, assigned, defaultExempt(person)));
+                    try {
+                        drivers.add(schedule.read(plan, 0, assigned, personalPrice));
+                    } catch (HouseholdSchedule.InfeasibleChain e) {
+                        // Keep the original plan as input only. It must be replaced by a lawful DMC day.
+                        reconsider.add(member);
+                        drivers.add(new Day(plan, 0, List.of()));
+                    }
                 }
             }
             households++;
-            if (!drivers.isEmpty() && allocate(home, drivers, cars, reprice, frozen)) {
+            if (!drivers.isEmpty() && allocate(home, drivers, cars, reconsider, frozen)) {
                 repairs++;
             }
         }
         if (households == 0) {
             throw new IllegalStateException("Missing householdVehicleCountV1 inventory, regenerate the scenario");
         }
+        for (Person person : scenario.getPopulation().getPersons().values()) {
+            if (PopulationUtils.getSubpopulation(person) == null && !members.contains(person.getId())) {
+                throw new IllegalStateException("Resident " + person.getId() + " missing from household inventory");
+            }
+        }
         LogManager.getLogger(getClass()).info("Resident households={}, repairs={}, extra DMC evaluations={}",
                 households, repairs, evaluations);
     }
 
     private boolean defaultExempt(Person person) {
-        return evPricing && Boolean.TRUE.equals(person.getAttributes().getAttribute("parkingEvExempt"));
+        return evPricing && Boolean.TRUE.equals(person.getAttributes()
+                .getAttribute(ZoneParkingCarCostModel.EV_EXEMPT_ATTRIBUTE));
     }
 
     private static boolean eligible(Person person) {
@@ -207,23 +229,48 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 && ("all".equals(availability) || "some".equals(availability));
     }
 
-    private boolean allocate(Household home, List<Day> proposed, List<Car> cars, Set<Id<Person>> reprice,
+    private boolean allocate(Household home, List<Day> proposed, List<Car> cars, Set<Id<Person>> reconsider,
                              Set<Id<Person>> frozen) {
         var options = proposed.stream().map(List::of).toList();
         var choice = proposed.stream().allMatch(day -> eligible(day.plan().getPerson()))
                 ? schedule.choose(options, cars) : null;
         boolean repair = choice == null;
-        if (repair || !reprice.isEmpty()) {
-            var alternatives = new ArrayList<List<Day>>();
+        if (repair || !reconsider.isEmpty()) {
+            var alternatives = new ArrayList<>(options);
             var unchanged = proposed.stream().filter(d -> frozen.contains(d.plan().getPerson().getId())).toList();
-            for (Day day : proposed) {
+            var pending = new ArrayDeque<Integer>();
+            var unexamined = new ArrayList<Integer>();
+            for (int i = 0; i < proposed.size(); i++) {
+                var day = proposed.get(i);
                 var person = day.plan().getPerson();
-                boolean affected = reprice.contains(person.getId()) || !eligible(person)
+                boolean affected = reconsider.contains(person.getId()) || !eligible(person)
                         || (repair && (cars.isEmpty() || contested(day,
                                 frozen.contains(person.getId()) ? unchanged : proposed, cars)));
-                alternatives.add(affected ? alternatives(day, cars) : List.of(day));
+                if (affected) {
+                    pending.add(i);
+                } else if (!frozen.contains(person.getId())) {
+                    unexamined.add(i);
+                }
+            }
+            // A new tariff can turn a walk into a competing car claim. Compare the
+            // other driver's loss too, including conflicts exposed by revised days.
+            while (!pending.isEmpty()) {
+                int i = pending.removeFirst();
+                var revised = alternatives(proposed.get(i), cars, repair || proposed.size() > 1);
+                alternatives.set(i, revised);
+                for (var it = unexamined.iterator(); it.hasNext();) {
+                    int other = it.next();
+                    if (contested(proposed.get(other), revised, cars)) {
+                        pending.add(other);
+                        it.remove();
+                    }
+                }
             }
             choice = schedule.choose(alternatives, cars);
+            if (choice == null && !repair && proposed.size() == 1) {
+                // A price change can produce an unreachable pickup. Retry with car refusals.
+                choice = schedule.choose(List.of(alternatives(proposed.getFirst(), cars, true)), cars);
+            }
             if (choice != null && cars.size() == 1 && proposed.size() == 2) {
                 choice = applyPreference(home, proposed, alternatives, cars, choice);
             }
@@ -254,11 +301,12 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
 
     private static boolean contested(Day day, List<Day> proposed, List<Car> cars) {
         for (var claim : day.claims()) {
-            if (cars.stream().noneMatch(car -> car.exempt() == claim.exempt())) {
+            if (cars.stream().noneMatch(claim::accepts)) {
                 return true;
             }
             for (var other : proposed) {
-                if (other != day && other.claims().stream().anyMatch(c -> c.exempt() == claim.exempt()
+                if (other != day && other.claims().stream().anyMatch(c ->
+                        (c.exempt() == null || claim.exempt() == null || c.exempt().equals(claim.exempt()))
                         && !c.follows(claim) && !claim.follows(c))) {
                     return true;
                 }
@@ -295,7 +343,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
     }
 
     /** Explore only distinct whole-day refusals and price classes exposed by the evaluated days. */
-    private List<Day> alternatives(Day proposed, List<Car> cars) {
+    private List<Day> alternatives(Day proposed, List<Car> cars, boolean allowRefusals) {
         var person = proposed.plan().getPerson();
         boolean allowed = eligible(person) && !cars.isEmpty();
         boolean defaultPrice = defaultExempt(person);
@@ -305,16 +353,26 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         var seen = new HashSet<Request>();
         var result = new ArrayList<Day>();
         var denyAll = new HashSet<Integer>();
-        for (int i = 0; i < TripStructureUtils.getTrips(proposed.plan()).size(); i++) {
+        var trips = TripStructureUtils.getTrips(proposed.plan());
+        var zoned = new HashSet<Integer>();
+        for (int i = 0; i < trips.size(); i++) {
             denyAll.add(i);
+            if (evPricing && HouseholdSchedule.hasZone(trips.get(i).getDestinationActivity())) {
+                zoned.add(i);
+            }
         }
-        pending.add(new Request(Set.copyOf(denyAll), Map.of()));
+        if (allowRefusals) {
+            pending.add(new Request(Set.copyOf(denyAll), Map.of()));
+        }
         if (allowed) {
-            pending.add(new Request(Set.of(), Map.of()));
-            expand(proposed, new Request(Set.of(), Map.of()), prices, defaultPrice, pending);
-            if (prices.size() > 1) {
+            if (prices.contains(defaultPrice) || zoned.isEmpty()) {
+                var ordinary = new Request(Set.of(), Map.of());
+                pending.add(ordinary);
+                expand(proposed, ordinary, zoned, prices, defaultPrice, allowRefusals, pending);
+            }
+            if (prices.contains(!defaultPrice) && !zoned.isEmpty()) {
                 var opposite = new HashMap<Integer, Boolean>();
-                denyAll.forEach(index -> opposite.put(index, !defaultPrice));
+                zoned.forEach(index -> opposite.put(index, !defaultPrice));
                 pending.add(new Request(Set.of(), Map.copyOf(opposite)));
             }
         }
@@ -341,23 +399,28 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 continue;
             }
             result.add(day);
-            expand(day, request, prices, defaultPrice, pending);
+            expand(day, request, zoned, prices, defaultPrice, allowRefusals, pending);
         }
         return result;
     }
 
-    private static void expand(Day day, Request request, Set<Boolean> prices, boolean defaultPrice,
-                               ArrayDeque<Request> pending) {
+    private static void expand(Day day, Request request, Set<Integer> zoned, Set<Boolean> prices, boolean defaultPrice,
+                               boolean allowRefusals, ArrayDeque<Request> pending) {
         for (var claim : day.claims()) {
-            var denied = new HashSet<>(request.denied);
-            denied.addAll(claim.trips());
-            var remaining = new HashMap<>(request.prices);
-            claim.trips().forEach(remaining::remove);
-            pending.add(new Request(Set.copyOf(denied), Map.copyOf(remaining)));
+            if (allowRefusals) {
+                var denied = new HashSet<>(request.denied);
+                denied.addAll(claim.trips());
+                var remaining = new HashMap<>(request.prices);
+                claim.trips().forEach(remaining::remove);
+                pending.add(new Request(Set.copyOf(denied), Map.copyOf(remaining)));
+            }
             for (boolean price : prices) {
-                if (price != claim.exempt()) {
+                if (claim.exempt() != null && price != claim.exempt()) {
                     var changed = new HashMap<>(request.prices);
                     for (int index : claim.trips()) {
+                        if (!zoned.contains(index)) {
+                            continue;
+                        }
                         if (price == defaultPrice) {
                             changed.remove(index);
                         } else {

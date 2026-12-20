@@ -89,6 +89,13 @@ public class HouseholdScheduleTest {
     }
 
     @Test
+    public void aRealOverlapCannotBeWaivedForTheSameDriver() {
+        var a = day(commute(1, "H", 100, 400.25), 1);
+        var b = day(commute(1, "H", 500, 900), 1);
+        Assert.assertFalse(b.claims().getFirst().follows(a.claims().getFirst()));
+    }
+
+    @Test
     public void rejectsDisconnectedPickupAndRoundsOccupancyOutwards() {
         var plan = commute(1, "H", 100, 400.25);
         var a = day(plan, 1);

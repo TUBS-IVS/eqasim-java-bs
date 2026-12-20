@@ -9,9 +9,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.eqasim.braunschweig.parking.ZoneParkingCarCostModel;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.TransportMode;
 import org.matsim.api.core.v01.network.Link;
+import org.matsim.api.core.v01.population.Activity;
 import org.matsim.api.core.v01.population.Leg;
 import org.matsim.api.core.v01.population.Person;
 import org.matsim.api.core.v01.population.Plan;
@@ -31,8 +33,13 @@ final class HouseholdSchedule {
         }
     }
 
+    // A claim without a priced destination can use either class of car.
     record Claim(Id<Person> person, Set<Integer> trips, List<NetworkRoute> routes,
-                 double start, double release, boolean exempt) {
+                 double start, double parked, double release, Boolean exempt) {
+        boolean accepts(Car car) {
+            return exempt == null || exempt == car.exempt;
+        }
+
         Id<Link> origin() {
             return routes.getFirst().getStartLinkId();
         }
@@ -42,7 +49,10 @@ final class HouseholdSchedule {
         }
 
         boolean follows(Claim previous) {
-            return previous.release <= start && previous.destination().equals(origin());
+            // TimeTracker already sequences a single driver's legs. Only a handover
+            // to another driver needs the conservative simulation-step boundary.
+            double available = person.equals(previous.person) ? previous.parked : previous.release;
+            return available <= start && previous.destination().equals(origin());
         }
     }
 
@@ -70,6 +80,17 @@ final class HouseholdSchedule {
         this.seed = seed;
     }
 
+    static boolean hasZone(Activity destination) {
+        return destination.getAttributes().getAttribute(ZoneParkingCarCostModel.ZONE_ATTRIBUTE) != null;
+    }
+
+    private static boolean samePlace(Activity home, Activity origin) {
+        if (home.getFacilityId() != null && origin.getFacilityId() != null) {
+            return home.getFacilityId().equals(origin.getFacilityId());
+        }
+        return home.getLinkId() != null && home.getLinkId().equals(origin.getLinkId());
+    }
+
     Day read(Plan plan, double utility, Map<Integer, Boolean> prices, boolean defaultExempt) {
         var time = new TimeTracker(interpretation);
         var person = plan.getPerson().getId();
@@ -78,46 +99,56 @@ final class HouseholdSchedule {
         var used = new LinkedHashSet<Integer>();
         double start = 0;
         double parked = 0;
-        boolean exempt = false;
+        Boolean exempt = null;
         int index = 0;
-        boolean visitedHome = false;
+        Activity home = null;
         for (var trip : TripStructureUtils.getTrips(plan)) {
-            time.addActivity(trip.getOriginActivity());
-            boolean home = "home".equals(trip.getOriginActivity().getType());
-            visitedHome |= home;
+            var origin = trip.getOriginActivity();
+            time.addActivity(origin);
+            if ("home".equals(origin.getType())) {
+                home = origin;
+            }
             for (var element : trip.getTripElements()) {
                 if (element instanceof Leg leg && TransportMode.car.equals(leg.getMode())) {
                     if (!(leg.getRoute() instanceof NetworkRoute route) || route.getStartLinkId() == null
                             || route.getEndLinkId() == null) {
                         throw new IllegalArgumentException("Missing physical car route for " + person + " trip " + index);
                     }
-                    boolean price = prices.getOrDefault(index, defaultExempt);
                     if (routes.isEmpty()) {
-                        if (visitedHome && !home) {
+                        if (home != null && home != origin && !samePlace(home, origin)) {
                             throw new InfeasibleChain("Unreachable pickup for " + person + " trip " + index);
                         }
-                        start = home ? Math.floor(time.getTime().seconds() / step) * step : 0;
-                        exempt = price;
-                    } else if (!routes.getLast().getEndLinkId().equals(route.getStartLinkId()) || price != exempt) {
+                        start = home == null ? 0 : time.getTime().seconds();
+                        exempt = null;
+                    } else if (!routes.getLast().getEndLinkId().equals(route.getStartLinkId())) {
                         throw new InfeasibleChain("Incompatible car continuation for " + person + " trip " + index);
+                    }
+                    if (hasZone(trip.getDestinationActivity()) || prices.containsKey(index)) {
+                        boolean price = prices.getOrDefault(index, defaultExempt);
+                        if (exempt != null && price != exempt) {
+                            throw new InfeasibleChain("Incompatible parking tariffs for " + person + " trip " + index);
+                        }
+                        exempt = price;
                     }
                     used.add(index);
                     routes.add(route);
-                    parked = Math.ceil(time.addLeg(leg).seconds() / step) * step;
+                    parked = time.addLeg(leg).seconds();
                 } else {
                     time.addElement(element);
                 }
             }
             if (!routes.isEmpty() && "home".equals(trip.getDestinationActivity().getType())
                     && used.contains(index)) {
-                claims.add(new Claim(person, Set.copyOf(used), List.copyOf(routes), start, parked, exempt));
+                claims.add(new Claim(person, Set.copyOf(used), List.copyOf(routes), start, parked,
+                        Math.ceil(parked / step) * step, exempt));
                 routes.clear();
                 used.clear();
             }
             index++;
         }
         if (!routes.isEmpty()) {
-            claims.add(new Claim(person, Set.copyOf(used), List.copyOf(routes), start, Double.POSITIVE_INFINITY, exempt));
+            claims.add(new Claim(person, Set.copyOf(used), List.copyOf(routes), start,
+                    Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, exempt));
         }
         return new Day(plan, utility, List.copyOf(claims));
     }
@@ -153,7 +184,13 @@ final class HouseholdSchedule {
             if (index == options.size()) {
                 var claims = days.stream().flatMap(day -> day.claims.stream())
                         .sorted(Comparator.comparingDouble(Claim::start).thenComparing(Claim::person)).toList();
-                place(days, utility, claims, new HashMap<>(), new LinkedHashMap<>(), 0, seed);
+                // Break equal-utility driver choices before consulting personal routing IDs.
+                long tie = seed;
+                for (var claim : claims) {
+                    tie = new java.util.SplittableRandom(tie ^ claim.person.toString().hashCode()
+                            ^ ((long) claim.trips.hashCode() << 32)).nextLong();
+                }
+                place(days, utility, claims, new HashMap<>(), new LinkedHashMap<>(), 0, tie);
                 return;
             }
             for (Day day : options.get(index)) {
@@ -165,12 +202,12 @@ final class HouseholdSchedule {
 
         void place(List<Day> days, double utility, List<Claim> claims, Map<Car, Claim> latest,
                    Map<Claim, Car> assignments, int changes, long tie) {
-            if (best != null && utility == best.utility && changes > best.changes) {
+            if (best != null && utility == best.utility
+                    && (tie > best.tie || (tie == best.tie && changes >= best.changes))) {
                 return;
             }
             if (claims.size() == assignments.size()) {
-                if (best == null || utility > best.utility || (utility == best.utility
-                        && (changes < best.changes || (changes == best.changes && tie < best.tie)))) {
+                if (best == null || utility >= best.utility) {
                     best = new Choice(List.copyOf(days), Map.copyOf(assignments), utility, changes, tie);
                 }
                 return;
@@ -178,7 +215,7 @@ final class HouseholdSchedule {
             var next = claims.get(assignments.size());
             for (var car : cars) {
                 var previous = latest.get(car);
-                if (next.exempt != car.exempt || (previous != null && !next.follows(previous))) {
+                if (!next.accepts(car) || (previous != null && !next.follows(previous))) {
                     continue;
                 }
                 int delta = 0;
@@ -189,9 +226,7 @@ final class HouseholdSchedule {
                 }
                 latest.put(car, next);
                 assignments.put(next, car);
-                long order = new java.util.SplittableRandom(tie ^ next.person.toString().hashCode()
-                        ^ ((long) car.id.toString().hashCode() << 32)).nextLong();
-                place(days, utility, claims, latest, assignments, changes + delta, order);
+                place(days, utility, claims, latest, assignments, changes + delta, tie);
                 assignments.remove(next);
                 latest.put(car, previous);
             }

@@ -41,8 +41,10 @@ import org.matsim.api.core.v01.population.PopulationWriter;
 import org.matsim.core.api.experimental.events.EventsManager;
 import org.matsim.core.config.Config;
 import org.matsim.core.config.ConfigUtils;
+import org.matsim.core.config.groups.PlansConfigGroup.TripDurationHandling;
 import org.matsim.core.config.groups.QSimConfigGroup.VehicleBehavior;
 import org.matsim.core.config.groups.QSimConfigGroup.VehiclesSource;
+import org.matsim.core.controler.events.BeforeMobsimEvent;
 import org.matsim.core.events.EventsUtils;
 import org.matsim.core.events.MatsimEventsReader;
 import org.matsim.core.events.algorithms.EventWriterXML;
@@ -422,6 +424,52 @@ public class HouseholdVehicleQSimModuleTest {
     coordinator.refresh(plan, (link, time, person, vehicle) -> time >= 400 ? 150 : 100);
     assertEquals(300, ((Leg) plan.getPlanElements().get(3)).getTravelTime().seconds(), 0);
     assertEquals(200, ((Leg) plan.getPlanElements().get(1)).getRoute().getTravelTime().seconds(), 0);
+  }
+
+  @Test
+  public void updatedFractionalReturnDoesNotConflictWithTheSameDriversNextTour() {
+    config.plans().setTripDurationHandling(TripDurationHandling.shiftActivityEndTimes);
+    household.getVehicleIds().clear();
+    household.addVehicleId(FIRST);
+    household.getAttributes().putAttribute("householdVehicleCountV1", 1);
+    Plan plan = driver("A", FIRST);
+    plan.getPerson().getAttributes().putAttribute("hasLicense", "yes");
+    plan.getPerson().getAttributes().putAttribute("age", 40);
+    plan.getPerson().getAttributes().putAttribute("carAvailability", "some");
+    roundTrip(plan, FIRST, 100, 100, 400);
+    roundTrip(plan, FIRST, 600, 600, 1000);
+    var coordinator = new HouseholdCoordinator(scenario, false, (person, denied, prices) -> {
+      throw new AssertionError("One driver can keep the car on consecutive tours");
+    });
+    coordinator.coordinate();
+    plan.setScore(5.0);
+    coordinator.refresh(plan, (link, time, person, vehicle) -> 100.125);
+    coordinator.notifyBeforeMobsim(new BeforeMobsimEvent(null, 0, false));
+    assertEquals(600.25, ((Leg) plan.getPlanElements().get(5)).getDepartureTime().seconds(), 0);
+    assertEquals(5.0, plan.getScore(), 0);
+  }
+
+  @Test
+  public void zeroDurationReturnStaysBeforeTheNextDriversSimultaneousPickup() {
+    Plan plan = driver("B", FIRST);
+    roundTrip(plan, FIRST, 100, 100, 400);
+    var stop = (Activity) plan.getPlanElements().getLast();
+    stop.setType("leisure");
+    stop.setEndTime(700);
+    Leg last = leg(FIRST, 700, HOME, GO, HOME);
+    NetworkRoute sameLink = RouteUtils.createLinkNetworkRouteImpl(HOME, HOME);
+    sameLink.setVehicleId(FIRST);
+    sameLink.setDistance(0);
+    sameLink.setTravelTime(0);
+    last.setRoute(sameLink);
+    last.setTravelTime(0);
+    plan.addLeg(last);
+    plan.addActivity(factory.createActivityFromLinkId("home", HOME));
+    roundTrip(driver("A", SECOND), FIRST, 700, 700, 1200);
+    run(true);
+    assertEquals(List.of("B", "B", "A"), homeDrivers());
+    assertTrue(eventsNamed("householdVehicleUnresolved").isEmpty());
+    assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
   }
 
   @Test

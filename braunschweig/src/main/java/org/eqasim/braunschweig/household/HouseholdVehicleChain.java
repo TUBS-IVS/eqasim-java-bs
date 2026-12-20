@@ -29,6 +29,7 @@ final class HouseholdVehicleChain {
   record Use(
       Id<Person> person,
       int carLeg,
+      double reservationStart,
       double planned,
       Id<Link> from,
       Id<Link> to,
@@ -82,7 +83,12 @@ final class HouseholdVehicleChain {
       }
     }
     var links = scenario.getNetwork().getLinks();
-    var order = Comparator.comparingDouble(Use::planned).thenComparing(Use::person);
+    // Keep an absence together, even when its final same-link leg and the next
+    // driver's pickup have the same planned departure.
+    var order =
+        Comparator.comparingDouble(Use::reservationStart)
+            .thenComparing(Use::person)
+            .thenComparingInt(Use::carLeg);
     for (HouseholdVehicleChain chain : cars.values()) {
       chain.uses.sort(order);
       Id<Link> location = chain.first().from();
@@ -109,8 +115,12 @@ final class HouseholdVehicleChain {
       Household household,
       Person person) {
     int carLeg = 0;
+    double reservationStart = Double.NaN;
+    boolean visitedHome = false;
     for (var trip : TripStructureUtils.getTrips(person.getSelectedPlan())) {
+      visitedHome |= "home".equals(trip.getOriginActivity().getType());
       boolean endsAtHome = "home".equals(trip.getDestinationActivity().getType());
+      boolean drove = false;
       for (Leg leg : trip.getLegsOnly()) {
         if (!TransportMode.car.equals(leg.getMode())) {
           continue;
@@ -123,6 +133,10 @@ final class HouseholdVehicleChain {
           throw new IllegalStateException(
               "Expected a timed household car route for " + person.getId() + ", car leg " + carLeg);
         }
+        if (Double.isNaN(reservationStart)) {
+          reservationStart = visitedHome ? planned : 0;
+        }
+        drove = true;
         Id<Vehicle> id = route.getVehicleId();
         HouseholdVehicleChain chain = cars.get(id);
         if (chain == null) {
@@ -140,10 +154,14 @@ final class HouseholdVehicleChain {
             new Use(
                 person.getId(),
                 carLeg++,
+                reservationStart,
                 planned,
                 route.getStartLinkId(),
                 route.getEndLinkId(),
                 endsAtHome));
+      }
+      if (drove && endsAtHome) {
+        reservationStart = Double.NaN;
       }
     }
   }
