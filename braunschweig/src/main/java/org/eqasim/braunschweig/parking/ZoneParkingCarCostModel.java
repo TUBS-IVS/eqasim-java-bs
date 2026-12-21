@@ -3,6 +3,7 @@ package org.eqasim.braunschweig.parking;
 import java.util.List;
 import java.util.Locale;
 
+import org.eqasim.braunschweig.household.HouseholdDayChoice;
 import org.eqasim.braunschweig.mode_choice.parameters.BraunschweigCostParameters;
 import org.eqasim.core.simulation.mode_choice.cost.AbstractCostModel;
 import org.matsim.api.core.v01.Coord;
@@ -163,16 +164,19 @@ public final class ZoneParkingCarCostModel extends AbstractCostModel {
 	/**
 	 * Driving cost plus the parking cost at the destination multiplied by the cost factor (spec v3 A3), in euros; records the
 	 * parking outcome with the UNSCALED cost and, when the minimum parked duration extended the priced stay, the extension.
+	 * Household trials use the assigned vehicle's exemption where supplied and do not enter the ordinary report.
 	 */
 	@Override
 	public double calculateCost_MU(Person person, DiscreteModeChoiceTrip trip, List<? extends PlanElement> elements) {
 		double drivingCost_EUR = costParameters.carCost_EUR_km * getInVehicleDistance_km(elements);
 		ParkingPrice parking = parkingCost(person, trip, elements);
-		counter.record(new ParkingOutcomeCounter.PricedStay(parking.result().outcome(), parking.zoneId(),
-				trip.getDestinationActivity().getType(), parking.expectedCostCents(), parking.garageProbabilityPaid(),
-				parking.garageProbabilityFree(), parking.garagesInRange(), parking.streetInfeasible()));
-		if (parking.extendedByMinimumStay()) {
-			counter.recordMinimumStayExtension();
+		if (!HouseholdDayChoice.isEvaluating()) {
+			counter.record(new ParkingOutcomeCounter.PricedStay(parking.result().outcome(), parking.zoneId(),
+					trip.getDestinationActivity().getType(), parking.expectedCostCents(), parking.garageProbabilityPaid(),
+					parking.garageProbabilityFree(), parking.garagesInRange(), parking.streetInfeasible()));
+			if (parking.extendedByMinimumStay()) {
+				counter.recordMinimumStayExtension();
+			}
 		}
 		// The factor multiplies the parking euros only, never the driving cost; 1.0 leaves the euros of v2 unchanged bit for bit.
 		return drivingCost_EUR + costFactor * (parking.result().cents() / CENTS_PER_EURO);
@@ -189,7 +193,8 @@ public final class ZoneParkingCarCostModel extends AbstractCostModel {
 		ZoneTariff residentZone = ParkingAttributes.residentZone(tariffs, tariffsPath, person);
 		boolean residentOfZone = residentZone != null && zoneId.equals(residentZone.zoneId());
 		boolean residentOfDistrict = residentOfDistrict(person, destination);
-		boolean evExempt = ParkingAttributes.evExempt(person);
+		Boolean assignedExemption = HouseholdDayChoice.evExemption(trip.getIndex());
+		boolean evExempt = assignedExemption == null ? ParkingAttributes.evExempt(person) : assignedExemption;
 		Stay stay = stay(person, trip, elements, tariff);
 		// Assumption L1: priced for at least the minimum parked duration, before every tariff rule.
 		double pricedDeparture_s = ParkingCostCalculator.minimumStayDeparture_s(stay.arrival_s(), stay.departure_s(),

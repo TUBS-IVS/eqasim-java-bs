@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.eqasim.braunschweig.household.HouseholdDayChoice;
 import org.matsim.api.core.v01.population.Person;
 import org.matsim.contribs.discrete_mode_choice.components.constraints.VehicleTourConstraint;
 import org.matsim.contribs.discrete_mode_choice.components.utils.home_finder.HomeFinder;
@@ -244,7 +245,9 @@ public class BorderTourVehicleConstraint implements TourConstraint {
 				}
 			}
 
-			record(person, vehicleTrips, relaxedTrips);
+			if (!HouseholdDayChoice.isEvaluating()) {
+				record(person, vehicleTrips, relaxedTrips);
+			}
 
 			return new BorderTourVehicleConstraint(restrictedModes, borderTourFlags, fixedVehicleLegs, exemptTrips,
 					new VehicleTourConstraint(restrictedModes, homeFinder.getHomeLocationId(planTrips)));

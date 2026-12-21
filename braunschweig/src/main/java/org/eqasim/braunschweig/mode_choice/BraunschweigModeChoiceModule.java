@@ -19,6 +19,8 @@ import org.eqasim.braunschweig.fares.zonal.LongDistanceSurchargeContext;
 import org.eqasim.braunschweig.fares.zonal.VrbFareConfigGroup;
 import org.eqasim.braunschweig.fares.zonal.VrbFareModule;
 import org.eqasim.braunschweig.fares.zonal.VrbZoneFareCostModel;
+import org.eqasim.braunschweig.household.HouseholdCarTripConstraint;
+import org.eqasim.braunschweig.household.HouseholdDayChoice;
 import org.eqasim.braunschweig.mode_choice.constraints.BorderTourVehicleConstraint;
 import org.eqasim.braunschweig.mode_choice.constraints.BorderTourVehicleSummaryListener;
 import org.eqasim.braunschweig.mode_choice.constraints.SameFacilityLeisureTripConstraint;
@@ -90,6 +92,9 @@ public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
 	 * config selects the name as a trip constraint.
 	 */
 	public static final String STROLL_TRIP_CONSTRAINT_NAME = "StrollNonMotorised";
+
+	/** Selected via FromTripBased for household comparisons. Ordinary choices have no denied trips. */
+	public static final String HOUSEHOLD_CAR_TRIP_CONSTRAINT_NAME = "HouseholdCar";
 
 	/** The activity tour finder types the border tour constraint assumes (its fixed home and outside types). */
 	static final Set<String> BORDER_TOUR_ACTIVITY_TYPES = Set.of("home", "outside");
@@ -173,6 +178,9 @@ public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
 		// Same pattern for trips into a stroll activity; its summary is logged by the listener above.
 		bind(StrollTripConstraint.Factory.class).in(Singleton.class);
 		bindTripConstraintFactory(STROLL_TRIP_CONSTRAINT_NAME).to(StrollTripConstraint.Factory.class);
+
+		bindTripConstraintFactory(HOUSEHOLD_CAR_TRIP_CONSTRAINT_NAME).to(HouseholdCarTripConstraint.Factory.class);
+		bind(HouseholdDayChoice.class); // Unscoped, like the underlying DMC model.
 	}
 
 	@Provides

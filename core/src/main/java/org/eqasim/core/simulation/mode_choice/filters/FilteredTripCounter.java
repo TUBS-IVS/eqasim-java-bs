@@ -17,6 +17,12 @@ import org.matsim.core.controler.listener.BeforeMobsimListener;
  */
 public class FilteredTripCounter implements BeforeMobsimListener {
 	private static final Logger logger = LogManager.getLogger(FilteredTripCounter.class);
+	private static final ScopedValue<Boolean> TRIAL = ScopedValue.newInstance();
+
+	/** Evaluate a speculative alternative without adding it to the ordinary choice and rerouting totals. */
+	public static void withoutCounting(Runnable choice) {
+		ScopedValue.where(TRIAL, true).run(choice);
+	}
 
 	private final AtomicLong numberOfTrips = new AtomicLong();
 	private final AtomicLong numberOfKeptTrips = new AtomicLong();
@@ -25,12 +31,18 @@ public class FilteredTripCounter implements BeforeMobsimListener {
 	private final AtomicLong numberOfKeptStamps = new AtomicLong();
 
 	public void add(long trips, long keptTrips) {
+		if (TRIAL.isBound()) {
+			return;
+		}
 		numberOfTrips.addAndGet(trips);
 		numberOfKeptTrips.addAndGet(keptTrips);
 	}
 
 	/** One kept trip routed again: did it fall back to walk now, did it keep an existing stamp. */
 	public void addRerouted(long walkFallbacks, long keptStamps) {
+		if (TRIAL.isBound()) {
+			return;
+		}
 		numberOfReroutedTrips.incrementAndGet();
 		numberOfWalkFallbacks.addAndGet(walkFallbacks);
 		numberOfKeptStamps.addAndGet(keptStamps);

@@ -3,6 +3,8 @@ package org.eqasim.core.scenario.cutter.population;
 import org.matsim.api.core.v01.IdSet;
 import org.matsim.api.core.v01.population.Person;
 import org.matsim.api.core.v01.population.Population;
+import org.matsim.households.Household;
+import org.matsim.households.Households;
 import org.matsim.vehicles.Vehicle;
 import org.matsim.vehicles.VehicleUtils;
 import org.matsim.vehicles.Vehicles;
@@ -13,6 +15,14 @@ public class CleanVehicles {
 	public CleanVehicles(Population population) {
 		for (Person person : population.getPersons().values()) {
 			retainedIds.addAll(VehicleUtils.getVehicleIds(person).values());
+		}
+	}
+
+	/** Call after CleanHouseholds, so removed households do not keep their fleet alive. */
+	public CleanVehicles(Population population, Households households) {
+		this(population);
+		for (Household household : households.getHouseholds().values()) {
+			retainedIds.addAll(household.getVehicleIds());
 		}
 	}
 

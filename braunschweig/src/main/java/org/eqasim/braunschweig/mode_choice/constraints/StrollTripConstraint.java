@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.eqasim.braunschweig.household.HouseholdDayChoice;
 import org.eqasim.braunschweig.mode_choice.BraunschweigModeChoiceModule;
 import org.matsim.api.core.v01.population.Person;
 import org.matsim.contribs.discrete_mode_choice.model.DiscreteModeChoiceTrip;
@@ -118,6 +119,12 @@ public class StrollTripConstraint extends AbstractTripConstraint {
 		@Override
 		public TripConstraint createConstraint(Person person, List<DiscreteModeChoiceTrip> planTrips,
 				Collection<String> availableModes) {
+			// A trial still validates every trip, but none of its counters feed the shared summary.
+			Factory counts = HouseholdDayChoice.isEvaluating() ? new Factory() : this;
+			return counts.create(person, planTrips);
+		}
+
+		private TripConstraint create(Person person, List<DiscreteModeChoiceTrip> planTrips) {
 			long previousPlans = plans.getAndIncrement();
 
 			if (previousPlans > 0 && Long.bitCount(previousPlans) == 1) {

@@ -4,6 +4,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.eqasim.braunschweig.household.HouseholdDayChoice;
 import org.matsim.api.core.v01.population.Person;
 import org.matsim.core.population.PersonUtils;
 
@@ -43,7 +44,13 @@ public class BraunschweigPredictorUtils {
 	 */
 	static public double getHouseholdIncome(Person person) {
 		Object value = person.getAttributes().getAttribute(HOUSEHOLD_INCOME_ATTRIBUTE);
+		if (!HouseholdDayChoice.isEvaluating()) {
+			recordIncomeCoverage(value);
+		}
+		return value instanceof Number number ? number.doubleValue() : HOUSEHOLD_INCOME_MISSING;
+	}
 
+	private static void recordIncomeCoverage(Object value) {
 		long primary;
 		long missing;
 		if (value instanceof Number) {
@@ -65,11 +72,6 @@ public class BraunschweigPredictorUtils {
 						+ "not be written (check Python config write_income_eur).", String.format("%.1f", 100.0 * missingRate));
 			}
 		}
-
-		if (value instanceof Number) {
-			return ((Number) value).doubleValue();
-		}
-		return HOUSEHOLD_INCOME_MISSING;
 	}
 
 	static public boolean isOutside(Person person) {
