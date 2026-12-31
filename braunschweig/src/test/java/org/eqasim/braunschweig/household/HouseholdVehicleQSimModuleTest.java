@@ -352,6 +352,36 @@ public class HouseholdVehicleQSimModuleTest {
     assertThrows(IllegalStateException.class, () -> HouseholdVehicleChain.prepare(scenario));
   }
 
+  /** The cars are parked in this order, so it has to be the same in every run. */
+  @Test
+  public void theCarsKeepTheirOrderWithAnyNumberOfThreads() {
+    var households = scenario.getHouseholds();
+    var type = scenario.getVehicles().getVehicles().get(FIRST).getType();
+    for (int number = 0; number < 300; number++) {
+      Id<Vehicle> car = Id.createVehicleId("car " + number);
+      scenario.getVehicles().addVehicle(VehicleUtils.createVehicle(car, type));
+      Household home = households.getFactory().createHousehold(Id.create(number, Household.class));
+      households.getHouseholds().put(home.getId(), home);
+      home.addVehicleId(car);
+      for (int member = 0; member < 2; member++) {
+        Plan plan = driver(number + " " + member, car);
+        roundTrip(plan, car, 100 + 500 * member, 100 + 500 * member, 400 + 500 * member);
+        household.removeMemberId(plan.getPerson().getId());
+        home.addMemberId(plan.getPerson().getId());
+      }
+    }
+    var results = new ArrayList<List<String>>();
+    for (int threads : List.of(1, 8)) {
+      config.global().setNumberOfThreads(threads);
+      results.add(
+          HouseholdVehicleChain.prepare(scenario).household().entrySet().stream()
+              .map(car -> car.getKey() + " " + car.getValue().first())
+              .toList());
+    }
+    assertEquals(300, results.getFirst().size());
+    assertEquals(results.getFirst(), results.getLast());
+  }
+
   @Test
   public void rejectsUnboundOrDiscontinuousRoutesBeforeInsertion() {
     Plan plan = driver("A", FIRST);

@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.ForkJoinPool;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
 import org.matsim.api.core.v01.TransportMode;
@@ -80,21 +81,50 @@ final class HouseholdVehicleChain {
     this.householdId = householdId;
   }
 
+  /**
+   * Reads the households on all threads, because the cars of one household serve nobody else. The
+   * cars are put together in the order of the file, whatever the number of threads.
+   */
   static Cars prepare(Scenario scenario) {
+    var households =
+        scenario.getHouseholds().getHouseholds().values().stream()
+            .filter(household -> !household.getVehicleIds().isEmpty() || unresolved(household))
+            .toList();
+    List<Cars> parts;
+    try (var pool = new ForkJoinPool(scenario.getConfig().global().getNumberOfThreads())) {
+      parts =
+          pool.submit(
+                  () ->
+                      households.parallelStream()
+                          .map(household -> prepare(scenario, household))
+                          .toList())
+              .join();
+    }
     var cars = new HashMap<Id<Vehicle>, HouseholdVehicleChain>();
     var routing = new LinkedHashMap<Vehicle, Id<Link>>();
-    for (Household household : scenario.getHouseholds().getHouseholds().values()) {
-      if (household.getVehicleIds().isEmpty() && !unresolved(household)) {
-        continue;
+    for (Cars part : parts) {
+      part.household()
+          .forEach(
+              (id, chain) -> {
+                var other = cars.putIfAbsent(id, chain);
+                if (other != null) {
+                  throw other.failure("Also used by household " + chain.householdId);
+                }
+              });
+      part.routing().forEach(routing::putIfAbsent);
+    }
+    return new Cars(cars, routing);
+  }
+
+  private static Cars prepare(Scenario scenario, Household household) {
+    var cars = new LinkedHashMap<Id<Vehicle>, HouseholdVehicleChain>();
+    var routing = new LinkedHashMap<Vehicle, Id<Link>>();
+    for (Id<Person> member : household.getMemberIds()) {
+      Person person = scenario.getPopulation().getPersons().get(member);
+      if (person == null || person.getSelectedPlan() == null) {
+        throw new IllegalStateException("Missing household driver or selected plan for " + member);
       }
-      for (Id<Person> member : household.getMemberIds()) {
-        Person person = scenario.getPopulation().getPersons().get(member);
-        if (person == null || person.getSelectedPlan() == null) {
-          throw new IllegalStateException(
-              "Missing household driver or selected plan for " + member);
-        }
-        addPlan(cars, routing, scenario, household, person);
-      }
+      addPlan(cars, routing, scenario, household, person);
     }
     var links = scenario.getNetwork().getLinks();
     // Keep an absence together, even when its final same-link leg and the next
@@ -116,8 +146,6 @@ final class HouseholdVehicleChain {
         }
         location = use.to();
       }
-    }
-    for (HouseholdVehicleChain chain : cars.values()) {
       VehicleUtils.setInitialLinkId(chain.vehicle, chain.first().from());
     }
     routing.forEach(VehicleUtils::setInitialLinkId);
@@ -181,8 +209,6 @@ final class HouseholdVehicleChain {
           }
           chain = new HouseholdVehicleChain(vehicle, household.getId());
           cars.put(id, chain);
-        } else if (!chain.householdId.equals(household.getId())) {
-          throw chain.failure("Also used by household " + household.getId());
         }
         chain.uses.add(
             new Use(
