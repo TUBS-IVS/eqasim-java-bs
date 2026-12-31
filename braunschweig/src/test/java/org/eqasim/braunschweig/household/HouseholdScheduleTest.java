@@ -181,4 +181,14 @@ public class HouseholdScheduleTest {
                 car("home", "H"));
         Assert.assertEquals(1, day(parkAndWalk, 1).claims().size());
     }
+
+    /** The limit that {@link CarLocation} describes: a home in the area whose whole car route runs outside. */
+    @Test
+    public void aWayOutsideThatStartsOrEndsAtHomeIsNotFollowed() {
+        var leaves = dayWith(1, beyond("border"), beyond("entry"), car("home", "H"));
+        Assert.assertThrows(HouseholdSchedule.InfeasibleChain.class, () -> day(leaves, 1));
+        var comesHome = dayWith(1, car("outside", "exit"), beyond("border"), new Stop("outside", "home", "H"));
+        var claim = day(comesHome, 1).claims().getFirst();
+        Assert.assertEquals("the car stays away", Double.POSITIVE_INFINITY, claim.release(), 0);
+    }
 }

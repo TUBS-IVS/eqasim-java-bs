@@ -13,6 +13,11 @@ import org.matsim.core.router.TripStructureUtils.Trip;
  * everything beyond the border by trips of mode {@value Constants#OUTSIDE_MODE}. A driver who leaves the area from the
  * place where the car stands takes it along. What happens to it outside is not simulated: it comes back where the driver
  * last entered the area, and that is often another link than the one it left on.
+ *
+ * <p>Not followed: a way outside that starts or ends directly at home. The scenario cut writes one when the home lies in
+ * the area but the whole route of the car runs outside. If it leaves home that way, the next drive has no car and the day
+ * is infeasible. If it comes home that way, the car counts as away until the end of the day. None of the 758,737 car tours
+ * of residents in the last full population of eqasim-bs has such a way.
  */
 final class CarLocation {
     /** The end of the last drive or, while the car is outside, the place where its driver last entered the area. */
