@@ -625,6 +625,70 @@ public class HouseholdVehicleQSimModuleTest {
             .getAttribute("householdCarsUnresolved"));
   }
 
+  /** A leaves the area on W at 100 + driving time and comes back into it on GO, B takes over at home. */
+  private void overTheBorder() {
+    Plan plan = driver("A", FIRST);
+    ((Activity) plan.getPlanElements().getFirst()).setEndTime(100);
+    plan.addLeg(leg(FIRST, 100, HOME, GO, WORK));
+    Activity exit = factory.createActivityFromLinkId("outside", WORK);
+    exit.setEndTime(400);
+    plan.addActivity(exit);
+    Leg beyond = factory.createLeg("outside");
+    beyond.setRoute(RouteUtils.createGenericRouteImpl(WORK, GO));
+    beyond.getRoute().setTravelTime(300);
+    beyond.setTravelTime(300);
+    plan.addLeg(beyond);
+    Activity entry = factory.createActivityFromLinkId("outside", GO);
+    entry.setEndTime(800);
+    plan.addActivity(entry);
+    Leg back = leg(FIRST, 800, GO, WORK, HOME);
+    ((NetworkRoute) back.getRoute()).setLinkIds(GO, List.of(WORK, BACK), HOME);
+    plan.addLeg(back);
+    plan.addActivity(factory.createActivityFromLinkId("home", HOME));
+    roundTrip(driver("B", SECOND), FIRST, 1200, 1000, 1600);
+  }
+
+  @Test
+  public void aCarComesBackIntoTheAreaWhereItsDriverDoes() {
+    assertComesBack();
+  }
+
+  @Test
+  public void aCarComesBackIntoTheAreaWhateverTheGlobalVehicleBehavior() {
+    config.qsim().setVehicleBehavior(VehicleBehavior.exception);
+    assertComesBack();
+  }
+
+  private void assertComesBack() {
+    overTheBorder();
+    run(true);
+    assertEquals(Map.of(FIRST, HOME), initiallyParked);
+    var entries = eventsOfType(VehicleEntersTrafficEvent.class);
+    assertTrue(entries.stream().allMatch(event -> FIRST.equals(event.getVehicleId())));
+    assertEquals(
+        List.of("A H", "A go", "B H", "B W"),
+        entries.stream().map(event -> event.getPersonId() + " " + event.getLinkId()).toList());
+    var ready = eventsNamed("householdVehicleReady");
+    assertEquals(4, ready.size());
+    assertEquals("go", ready.get(1).getAttributes().get("link"));
+    assertEquals("0.0", ready.get(1).getAttributes().get("resourceWait"));
+    // B asked for the car at 1000 and got it when A was back.
+    assertTrue(ready.get(2).getTime() > 1000);
+    assertTrue(eventsNamed("householdVehicleUnresolved").isEmpty());
+    assertTrue(eventsNamed("householdVehicleOpen").isEmpty());
+    assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
+  }
+
+  @Test
+  public void aCarThatIsStillOutsideAtTheEndIsReported() {
+    config.qsim().setEndTime(700);
+    overTheBorder();
+    run(true);
+    var unresolved = eventsNamed("householdVehicleUnresolved");
+    assertEquals("afterHorizon", unresolved.getFirst().getAttributes().get("reason"));
+    assertEquals("go", unresolved.getFirst().getAttributes().get("link"));
+  }
+
   private void switchCars() {
     Plan plan = driver("A", FIRST);
     roundTrip(plan, FIRST, 100, 100, 400);

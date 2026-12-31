@@ -48,6 +48,46 @@ public class HouseholdScheduleTest {
         plan.addLeg(leg);
     }
 
+    /** One stop of a day: how the person gets there, the activity type and its link. */
+    record Stop(String mode, String type, String link) {}
+
+    /** A day that starts at home on H. Every stop ends 100 s after the previous one, a leg takes 10 s. */
+    static Plan dayWith(int id, Stop... stops) {
+        var person = PopulationUtils.getFactory().createPerson(Id.createPersonId(id));
+        var plan = PopulationUtils.createPlan(person);
+        person.addPlan(plan);
+        var place = PopulationUtils.createActivityFromLinkId("home", Id.createLinkId("H"));
+        plan.addActivity(place);
+        double end = 0;
+        for (var stop : stops) {
+            place.setEndTime(end += 100);
+            var leg = PopulationUtils.createLeg(stop.mode);
+            var from = place.getLinkId();
+            var to = Id.createLinkId(stop.link);
+            leg.setRoute("car".equals(stop.mode) ? RouteUtils.createLinkNetworkRouteImpl(from, to)
+                    : RouteUtils.createGenericRouteImpl(from, to));
+            leg.getRoute().setTravelTime(10);
+            leg.setTravelTime(10);
+            plan.addLeg(leg);
+            place = PopulationUtils.createActivityFromLinkId(stop.type, to);
+            plan.addActivity(place);
+        }
+        return plan;
+    }
+
+    static Stop car(String type, String link) {
+        return new Stop("car", type, link);
+    }
+
+    static Stop walk(String type, String link) {
+        return new Stop("walk", type, link);
+    }
+
+    /** The person moves beyond the border of the simulated area, from the last stop to this one. */
+    static Stop beyond(String link) {
+        return new Stop("outside", "outside", link);
+    }
+
     private HouseholdSchedule.Day day(Plan plan, double utility) {
         return schedule.read(plan, utility, Map.of(), false);
     }
@@ -103,5 +143,42 @@ public class HouseholdScheduleTest {
         Assert.assertNull(schedule.choose(List.of(List.of(a), List.of(b)), List.of(petrol)));
         a.claims().getFirst().routes().getLast().setStartLinkId(Id.createLinkId("other"));
         Assert.assertThrows(IllegalArgumentException.class, () -> day(plan, 1));
+    }
+
+    @Test
+    public void theCarLeavesTheAreaWithItsDriverAndComesBackWhereTheDriverDoes() {
+        for (var plan : List.of(
+                dayWith(1, car("outside", "exit"), beyond("entry"), car("home", "H")),
+                // A route that only touches the area, and a stay at a gate that is reached on foot.
+                dayWith(1, car("outside", "exit"), beyond("in"), car("outside", "out"), beyond("entry"), car("home", "H")),
+                dayWith(1, car("outside", "exit"), beyond("in"), walk("outside", "gate"), walk("outside", "in"),
+                        beyond("entry"), car("home", "H")))) {
+            var claims = day(plan, 1).claims();
+            Assert.assertEquals(1, claims.size());
+            var claim = claims.getFirst();
+            Assert.assertEquals(100, claim.start(), 0);
+            Assert.assertEquals(Id.createLinkId("H"), claim.origin());
+            Assert.assertEquals(Id.createLinkId("H"), claim.destination());
+            Assert.assertTrue(Double.isFinite(claim.release()));
+        }
+    }
+
+    @Test
+    public void aCarThatStaysInTheAreaDoesNotAppearAtTheBorder() {
+        for (var plan : List.of(
+                // Parked at work, out by foot, back in at another place and into a car there.
+                dayWith(1, car("work", "W"), walk("outside", "exit"), beyond("entry"), car("home", "H")),
+                // The car is outside, but its driver comes back in, walks on and wants to drive from there.
+                dayWith(1, car("outside", "exit"), beyond("entry"), walk("leisure", "L"), car("home", "H")),
+                // Out with the car, back without it: the next drive from home has no car.
+                dayWith(1, car("outside", "exit"), beyond("entry"), walk("home", "H"), car("work", "W")),
+                // Nothing outside at all.
+                dayWith(1, car("work", "W"), walk("leisure", "L"), car("home", "H")))) {
+            Assert.assertThrows(HouseholdSchedule.InfeasibleChain.class, () -> day(plan, 1));
+        }
+        // Parked at work and fetched there after a trip out of the area.
+        var parkAndWalk = dayWith(1, car("work", "W"), walk("outside", "exit"), beyond("entry"), walk("work", "W"),
+                car("home", "H"));
+        Assert.assertEquals(1, day(parkAndWalk, 1).claims().size());
     }
 }

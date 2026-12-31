@@ -62,6 +62,11 @@ final class HouseholdVehicleSource
             "Used household cars: {} already parked, {} supplemental",
             cars.size() - supplemented,
             supplemented);
+    LogManager.getLogger(HouseholdVehicleSource.class)
+        .info(
+            "Household cars coming back into the area with their driver: {} drives of {} cars",
+            cars.values().stream().mapToLong(HouseholdVehicleChain::entries).sum(),
+            cars.values().stream().filter(car -> car.entries() > 0).count());
     if (!routingCars.isEmpty()) {
       LogManager.getLogger(HouseholdVehicleSource.class)
           .info("Routing cars of unresolved households: {}", routingCars.size());
@@ -98,6 +103,16 @@ final class HouseholdVehicleSource
       throw new IllegalStateException("Missing physical QSim link " + id);
     }
     return link;
+  }
+
+  /** Takes a car that has left the area with its driver from the link on which it did so. */
+  QVehicle takeFromExit(Id<Vehicle> id) {
+    var vehicle = qsim.getVehicles().get(id);
+    QVehicle parked = link(vehicle.getCurrentLinkId()).removeParkedVehicle(id);
+    if (parked != vehicle) {
+      throw cars.get(id).failure("Not parked on " + vehicle.getCurrentLinkId() + " while outside");
+    }
+    return parked;
   }
 
   @Override

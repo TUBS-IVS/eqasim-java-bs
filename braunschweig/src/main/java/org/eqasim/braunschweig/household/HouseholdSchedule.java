@@ -23,7 +23,10 @@ import org.matsim.core.utils.timing.TimeInterpretation;
 import org.matsim.core.utils.timing.TimeTracker;
 import org.matsim.vehicles.Vehicle;
 
-/** Physical custody is continuous between home returns, including non-driving time. */
+/**
+ * Physical custody is continuous between home returns, including non-driving time and the time a car spends with its
+ * driver beyond the border of the simulated area, see {@link CarLocation}.
+ */
 final class HouseholdSchedule {
     record Car(Id<Vehicle> id, boolean exempt) {}
 
@@ -84,13 +87,6 @@ final class HouseholdSchedule {
         return destination.getAttributes().getAttribute(ZoneParkingCarCostModel.ZONE_ATTRIBUTE) != null;
     }
 
-    private static boolean samePlace(Activity home, Activity origin) {
-        if (home.getFacilityId() != null && origin.getFacilityId() != null) {
-            return home.getFacilityId().equals(origin.getFacilityId());
-        }
-        return home.getLinkId() != null && home.getLinkId().equals(origin.getLinkId());
-    }
-
     /** The route of a car leg. Without one the input is broken, which is never an unsolvable day. */
     static NetworkRoute carRoute(Leg leg, Id<Person> person, int trip) {
         if (!(leg.getRoute() instanceof NetworkRoute route) || route.getStartLinkId() == null
@@ -111,6 +107,7 @@ final class HouseholdSchedule {
         Boolean exempt = null;
         int index = 0;
         Activity home = null;
+        var car = new CarLocation();
         for (var trip : TripStructureUtils.getTrips(plan)) {
             var origin = trip.getOriginActivity();
             time.addActivity(origin);
@@ -121,12 +118,12 @@ final class HouseholdSchedule {
                 if (element instanceof Leg leg && TransportMode.car.equals(leg.getMode())) {
                     var route = carRoute(leg, person, index);
                     if (routes.isEmpty()) {
-                        if (home != null && home != origin && !samePlace(home, origin)) {
+                        if (home != null && home != origin && !CarLocation.samePlace(home, origin)) {
                             throw new InfeasibleChain("Unreachable pickup for " + person + " trip " + index);
                         }
                         start = home == null ? 0 : time.getTime().seconds();
                         exempt = null;
-                    } else if (!routes.getLast().getEndLinkId().equals(route.getStartLinkId())) {
+                    } else if (!car.canStart(trip, route.getStartLinkId())) {
                         throw new InfeasibleChain("Incompatible car continuation for " + person + " trip " + index);
                     }
                     if (hasZone(trip.getDestinationActivity()) || prices.containsKey(index)) {
@@ -138,6 +135,7 @@ final class HouseholdSchedule {
                     }
                     used.add(index);
                     routes.add(route);
+                    car.park(trip, route.getEndLinkId());
                     parked = time.addLeg(leg).seconds();
                 } else {
                     time.addElement(element);
@@ -149,7 +147,9 @@ final class HouseholdSchedule {
                         Math.ceil(parked / step) * step, exempt));
                 routes.clear();
                 used.clear();
+                car = new CarLocation();
             }
+            car.pass(trip);
             index++;
         }
         if (!routes.isEmpty()) {

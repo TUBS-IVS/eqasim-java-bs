@@ -27,6 +27,10 @@ import org.matsim.vehicles.VehicleUtils;
 
 /** One iteration's ordered physical movements of one household car. */
 final class HouseholdVehicleChain {
+  /**
+   * One drive. With {@code entersAgain}, the car was outside the area with its driver and starts
+   * where the driver came in, see {@link CarLocation}.
+   */
   record Use(
       Id<Person> person,
       int carLeg,
@@ -34,7 +38,8 @@ final class HouseholdVehicleChain {
       double planned,
       Id<Link> from,
       Id<Link> to,
-      boolean endsAtHome) {
+      boolean endsAtHome,
+      boolean entersAgain) {
     GenericEvent event(String type, double now, Id<Vehicle> vehicleId) {
       GenericEvent event = new GenericEvent(type, now);
       var attributes = event.getAttributes();
@@ -104,7 +109,7 @@ final class HouseholdVehicleChain {
       for (Use use : chain.uses) {
         if (use.from() == null
             || use.to() == null
-            || !use.from().equals(location)
+            || (!use.entersAgain() && !use.from().equals(location))
             || !links.containsKey(use.from())
             || !links.containsKey(use.to())) {
           throw chain.failure("Discontinuous car route at " + use);
@@ -137,6 +142,7 @@ final class HouseholdVehicleChain {
     int carLeg = 0;
     double reservationStart = Double.NaN;
     boolean visitedHome = false;
+    var location = new CarLocation();
     for (var trip : TripStructureUtils.getTrips(person.getSelectedPlan())) {
       visitedHome |= "home".equals(trip.getOriginActivity().getType());
       boolean endsAtHome = "home".equals(trip.getDestinationActivity().getType());
@@ -186,11 +192,15 @@ final class HouseholdVehicleChain {
                 planned,
                 route.getStartLinkId(),
                 route.getEndLinkId(),
-                endsAtHome));
+                endsAtHome,
+                location.entersAgain(trip)));
+        location.park(trip, route.getEndLinkId());
       }
       if (drove && endsAtHome) {
         reservationStart = Double.NaN;
+        location = new CarLocation();
       }
+      location.pass(trip);
     }
   }
 
@@ -198,8 +208,18 @@ final class HouseholdVehicleChain {
     return uses.getFirst();
   }
 
-  // QSim can request a departure and release a waiting driver on different worker threads.
-  synchronized boolean request(MobsimDriverAgent driver, Id<Link> link, double now) {
+  /** How often the car comes back into the area with its driver. */
+  long entries() {
+    return uses.stream().filter(Use::entersAgain).count();
+  }
+
+  /**
+   * Asks for the car. QSim can request a departure and release a waiting driver on different worker
+   * threads.
+   *
+   * @return the request if it is the driver's turn, otherwise null
+   */
+  synchronized Request request(MobsimDriverAgent driver, Id<Link> link, double now) {
     for (int i = next; i < uses.size(); i++) {
       Use use = uses.get(i);
       if (!use.person().equals(driver.getId())) {
@@ -214,7 +234,7 @@ final class HouseholdVehicleChain {
           throw failure("Duplicate request by " + driver.getId());
         }
         waiting = request;
-        return true;
+        return request;
       }
       if (held.isEmpty()) {
         held = new HashMap<>();
@@ -222,7 +242,7 @@ final class HouseholdVehicleChain {
       if (held.putIfAbsent(use, request) != null) {
         throw failure("Duplicate request by " + driver.getId());
       }
-      return false;
+      return null;
     }
     throw failure("Unscheduled request by " + driver.getId());
   }
