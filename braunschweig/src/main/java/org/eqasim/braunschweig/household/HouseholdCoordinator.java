@@ -51,9 +51,10 @@ import com.google.inject.Provider;
 /**
  * All personal choices have completed before this hook, including in the standalone pass.
  *
- * <p>The checks across households run first and on one thread. Then the workers take the households in the order of the
- * file. A worker writes only the plans and attributes of its household and an evaluation reads no other household, so the
- * result does not depend on the number of threads.
+ * <p>The checks across households run on one thread before the first pass, and only then: members and cars stay the same
+ * during a run. In every pass the workers take the households in the order of the file. A worker writes only the plans and
+ * attributes of its household and an evaluation reads no other household, so the result does not depend on the number of
+ * threads.
  *
  * <p>A household without a lawful use of its cars stays unresolved: its members keep their selected days, all of them
  * drive routing cars of their own and the household carries the attribute {@value #UNRESOLVED}, until a later pass solves
@@ -71,6 +72,7 @@ import com.google.inject.Provider;
 public final class HouseholdCoordinator implements BeforeMobsimListener, StandaloneModeChoicePerformer.AfterChoice {
     static final String STOCK_COUNT = "householdVehicleCountV1";
     static final String UNRESOLVED = "householdCarsUnresolved";
+    private static final String SWITCH_THRESHOLD = "c1SwitchThreshold";
     /** Type of the cars that belong to no household and only make a person's car trips routable. */
     static final String ROUTING_CAR_TYPE = "default_car";
     private static final int NAMED_HOUSEHOLDS = 20;
@@ -107,6 +109,8 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
     private final boolean evPricing;
     private final Supplier<Evaluate> evaluators;
     private final int threads;
+    /** The checked households, kept for the whole run. Empty before the first pass. */
+    private List<Residents> residents = List.of();
     /** One evaluator per worker, kept for the whole run. Empty until a household needs a choice. */
     private List<Evaluate> workerEvaluators = List.of();
 
@@ -172,7 +176,10 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
 
     private void coordinate(TravelTime times, boolean initialChoice) {
         long start = System.nanoTime();
-        var households = check();
+        if (residents.isEmpty()) {
+            residents = check();
+        }
+        var households = residents;
         var queue = new Queue(households, times, initialChoice);
         var workers = IntStream.range(0, threads).mapToObj(i -> new Worker(i, queue)).toList();
         var names = Thread.ofPlatform().daemon().name("household-cars-", 0).factory();
@@ -278,8 +285,6 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         var stock = new HashSet<Id<Vehicle>>();
         var members = new HashSet<Id<Person>>();
         for (var home : scenario.getHouseholds().getHouseholds().values()) {
-            home.getAttributes().removeAttribute("c1SwitchThreshold");
-            home.getAttributes().removeAttribute(UNRESOLVED);
             var count = home.getAttributes().getAttribute(STOCK_COUNT);
             if (count == null && home.getVehicleIds().isEmpty() && home.getMemberIds().stream()
                     .map(scenario.getPopulation().getPersons()::get)
@@ -439,6 +444,9 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
 
     /** @return why the household has no lawful use of its cars, or null if it has one */
     private Cause coordinate(Residents household, TravelTime times, boolean initialChoice, Worker worker) {
+        // Results of an earlier pass
+        household.home().getAttributes().removeAttribute(SWITCH_THRESHOLD);
+        household.home().getAttributes().removeAttribute(UNRESOLVED);
         var cars = household.cars();
         var drivers = new ArrayList<Day>();
         var broken = new HashSet<Id<Person>>();
@@ -642,7 +650,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
             return ordinary;
         }
         double gap = ordinary.utility() - opposite.utility();
-        home.getAttributes().putAttribute("c1SwitchThreshold", gap);
+        home.getAttributes().putAttribute(SWITCH_THRESHOLD, gap);
         return HouseholdVehicleConfigGroup.get(scenario.getConfig()).getPreference() > gap ? opposite : ordinary;
     }
 

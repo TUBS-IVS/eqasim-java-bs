@@ -279,6 +279,18 @@ public class HouseholdCoordinatorTest {
         Assert.assertEquals(before, modesAndVehicles(scenario));
     }
 
+    /** Members and cars stay the same during a run, and in a full population the checks take seconds on one thread. */
+    @Test
+    public void laterPassesDoNotRepeatTheChecks() {
+        var scenario = conflictingHouseholds(3);
+        var coordinator = new HouseholdCoordinator(scenario, false, (person, denied, prices) -> day(person, denied, 10));
+        coordinator.coordinate();
+        home(scenario, 1).getAttributes().putAttribute("householdVehicleCountV1", 2);
+        coordinator.coordinate();
+        Assert.assertThrows("a new run checks", IllegalStateException.class,
+                new HouseholdCoordinator(scenario, false, (person, denied, prices) -> day(person, denied, 10))::coordinate);
+    }
+
     @Test
     public void refusesLessThanOneThread() {
         var failure = Assert.assertThrows(IllegalArgumentException.class, () -> new HouseholdCoordinator(household(500),
