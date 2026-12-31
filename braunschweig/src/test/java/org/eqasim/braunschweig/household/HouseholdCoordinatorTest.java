@@ -2,6 +2,7 @@ package org.eqasim.braunschweig.household;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -241,6 +242,43 @@ public class HouseholdCoordinatorTest {
                 Assert.assertEquals(Set.of(1, 2, 3, 4, 5, 6, 7), evaluated);
             }
         }
+    }
+
+    /** The choices for a long tour take longest. At the end of a pass they would keep all other threads waiting. */
+    @Test
+    public void householdsWithTheLongestToursComeFirst() {
+        var order = new LinkedHashSet<Integer>();
+        new HouseholdCoordinator(longTourInHouseholdThree(), false, (person, denied, prices) -> {
+            order.add(home(person));
+            return day(person, denied, 10);
+        }).coordinate();
+        Assert.assertEquals(List.of(3, 1, 2, 4), List.copyOf(order));
+    }
+
+    @Test
+    public void theFirstFailureOfTheFileIsNamedAlsoWhenALaterHouseholdFailsBefore() {
+        var order = new LinkedHashSet<Integer>();
+        var coordinator = new HouseholdCoordinator(longTourInHouseholdThree(), false, (person, denied, prices) -> {
+            order.add(home(person));
+            if (home(person) >= 2) {
+                throw new IllegalArgumentException("broken route");
+            }
+            return day(person, denied, 10);
+        });
+        var failure = Assert.assertThrows(IllegalStateException.class, coordinator::coordinate);
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("household 2:"));
+        Assert.assertEquals("no work on households after the failed one", List.of(3, 1, 2), List.copyOf(order));
+    }
+
+    /** Four households with two trips a day. One member of the third goes out for lunch and makes three. */
+    private static Scenario longTourInHouseholdThree() {
+        var scenario = conflictingHouseholds(4);
+        var walk = PopulationUtils.createLeg("walk");
+        walk.setTravelTime(10);
+        var lunch = PopulationUtils.createActivityFromLinkId("leisure", Id.createLinkId("W"));
+        lunch.setEndTime(450);
+        plan(scenario, 5).getPlanElements().addAll(3, List.of(walk, lunch));
+        return scenario;
     }
 
     private static void await(CountDownLatch latch) {

@@ -52,8 +52,9 @@ import com.google.inject.Provider;
  * All personal choices have completed before this hook, including in the standalone pass.
  *
  * <p>The checks across households run on one thread before the first pass, and only then: members and cars stay the same
- * during a run. In every pass the workers take the households in the order of the file. A worker writes only the plans and
- * attributes of its household and an evaluation reads no other household, so the result does not depend on the number of
+ * during a run. In every pass the workers begin with the households that have the longest tours. Their choices take longest,
+ * and at the end of a pass they would keep the other threads waiting. A worker writes only the plans and attributes of its
+ * household and an evaluation reads no other household, so the result depends neither on this order nor on the number of
  * threads.
  *
  * <p>A household without a lawful use of its cars stays unresolved: its members keep their selected days, all of them
@@ -111,6 +112,8 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
     private final int threads;
     /** The checked households, kept for the whole run. Empty before the first pass. */
     private List<Residents> residents = List.of();
+    /** The indices of the same households in the order of work. */
+    private int[] order;
     /** One evaluator per worker, kept for the whole run. Empty until a household needs a choice. */
     private List<Evaluate> workerEvaluators = List.of();
 
@@ -178,9 +181,10 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         long start = System.nanoTime();
         if (residents.isEmpty()) {
             residents = check();
+            order = longestToursFirst(residents);
         }
         var households = residents;
-        var queue = new Queue(households, times, initialChoice);
+        var queue = new Queue(households, order, times, initialChoice);
         var workers = IntStream.range(0, threads).mapToObj(i -> new Worker(i, queue)).toList();
         var names = Thread.ofPlatform().daemon().name("household-cars-", 0).factory();
         // Closing the pool waits for its workers, so none still changes a plan after this method has ended.
@@ -332,9 +336,33 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         return households;
     }
 
-    /** The households of one pass in the order of the file, and the first of them that failed. */
+    /** The activities of a plan do not change during a run, and with them the number of its trips. */
+    private static int[] longestToursFirst(List<Residents> households) {
+        int[] lengths = households.stream().mapToInt(HouseholdCoordinator::longestTour).toArray();
+        return IntStream.range(0, lengths.length).boxed().sorted(Comparator.comparingInt(index -> -lengths[index]))
+                .mapToInt(Integer::intValue).toArray();
+    }
+
+    /** The largest number of trips that a member makes before coming home. */
+    private static int longestTour(Residents household) {
+        int longest = 0;
+        for (var person : household.members()) {
+            int trips = 0;
+            for (var trip : TripStructureUtils.getTrips(person.getSelectedPlan())) {
+                trips++;
+                longest = Math.max(longest, trips);
+                if ("home".equals(trip.getDestinationActivity().getType())) {
+                    trips = 0;
+                }
+            }
+        }
+        return longest;
+    }
+
+    /** The households of one pass in the order of the file, the order of work, and the first of the file that failed. */
     private static final class Queue {
         final List<Residents> households;
+        private final int[] order;
         final TravelTime times;
         final boolean initialChoice;
         volatile boolean cancelled;
@@ -342,19 +370,28 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         private volatile int failedIndex = Integer.MAX_VALUE;
         private Throwable failure;
 
-        Queue(List<Residents> households, TravelTime times, boolean initialChoice) {
+        Queue(List<Residents> households, int[] order, TravelTime times, boolean initialChoice) {
             this.households = households;
+            this.order = order;
             this.times = times;
             this.initialChoice = initialChoice;
         }
 
         /**
-         * The index of the next household, or -1. Households are handed out in order and one before a failed household is
-         * never dropped, so the first failure of the file is found whatever the number of threads.
+         * The index of the next household, or -1. After a failure only the households before it in the file go on, so the
+         * first failure of the file is found whatever the order of work and the number of threads.
          */
         int take() {
-            int index = next.getAndIncrement();
-            return cancelled || index >= households.size() || index > failedIndex ? -1 : index;
+            while (!cancelled) {
+                int position = next.getAndIncrement();
+                if (position >= order.length) {
+                    break;
+                }
+                if (order[position] <= failedIndex) {
+                    return order[position];
+                }
+            }
+            return -1;
         }
 
         synchronized void fail(int index, Throwable cause) {
