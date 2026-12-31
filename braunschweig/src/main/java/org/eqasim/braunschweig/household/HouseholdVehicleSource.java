@@ -4,6 +4,7 @@ import com.google.inject.Inject;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Function;
 import org.apache.logging.log4j.LogManager;
 import org.eqasim.braunschweig.household.HouseholdVehicleChain.Request;
 import org.matsim.api.core.v01.Id;
@@ -23,6 +24,7 @@ import org.matsim.vehicles.Vehicle;
 final class HouseholdVehicleSource
     implements AgentSource, VehicleHandler, MobsimBeforeCleanupListener {
   final Map<Id<Vehicle>, HouseholdVehicleChain> cars;
+  private final Map<Vehicle, Id<Link>> routingCars;
   final Queue<Request> eligible = new ConcurrentLinkedQueue<>();
   private final QSim qsim;
   private final QVehicleFactory factory;
@@ -34,33 +36,25 @@ final class HouseholdVehicleSource
     this.qsim = qsim;
     this.factory = factory;
     // Components are built before any AgentSource runs. Population placement reads initialLinkId.
-    cars = HouseholdVehicleChain.prepare(qsim.getScenario());
+    var prepared = HouseholdVehicleChain.prepare(qsim.getScenario());
+    cars = prepared.household();
+    routingCars = prepared.routing();
   }
 
   @Override
   public void insertAgentsIntoMobsim() {
-    var registered = qsim.getVehicles();
     int supplemented = 0;
     for (HouseholdVehicleChain car : cars.values()) {
-      Id<Vehicle> id = car.vehicle.getId();
-      Id<Link> start = car.first().from();
-      QLinkI link = link(start);
-      if (!registered.containsKey(id)) {
-        if (link.getParkedVehicle(id) != null) {
-          throw car.failure("Unregistered vehicle already parked at " + start);
-        }
-        QVehicle vehicle = factory.createQVehicle(car.vehicle);
-        vehicle.setCurrentLinkId(start);
-        qsim.addParkedVehicle(vehicle, start);
+      if (park(car.vehicle, car.first().from(), car::failure)) {
         supplemented++;
       }
-      var vehicle = registered.get(id);
-      if (vehicle == null
-          || vehicle.getVehicle() != car.vehicle
-          || !start.equals(vehicle.getCurrentLinkId())
-          || link.getParkedVehicle(id) != vehicle) {
-        throw car.failure("Vehicle not physically parked at " + start);
-      }
+    }
+    // Population placement skips a car that is not the one in the person's vehicle map.
+    for (var car : routingCars.entrySet()) {
+      park(
+          car.getKey(),
+          car.getValue(),
+          reason -> new IllegalStateException(reason + ", routing car " + car.getKey().getId()));
     }
     placed = true;
     LogManager.getLogger(HouseholdVehicleSource.class)
@@ -68,6 +62,35 @@ final class HouseholdVehicleSource
             "Used household cars: {} already parked, {} supplemental",
             cars.size() - supplemented,
             supplemented);
+    if (!routingCars.isEmpty()) {
+      LogManager.getLogger(HouseholdVehicleSource.class)
+          .info("Routing cars of unresolved households: {}", routingCars.size());
+    }
+  }
+
+  /** Returns whether the population had not placed the car yet. */
+  private boolean park(
+      Vehicle car, Id<Link> start, Function<String, IllegalStateException> failure) {
+    var registered = qsim.getVehicles();
+    Id<Vehicle> id = car.getId();
+    QLinkI link = link(start);
+    boolean missing = !registered.containsKey(id);
+    if (missing) {
+      if (link.getParkedVehicle(id) != null) {
+        throw failure.apply("Unregistered vehicle already parked at " + start);
+      }
+      QVehicle vehicle = factory.createQVehicle(car);
+      vehicle.setCurrentLinkId(start);
+      qsim.addParkedVehicle(vehicle, start);
+    }
+    var vehicle = registered.get(id);
+    if (vehicle == null
+        || vehicle.getVehicle() != car
+        || !start.equals(vehicle.getCurrentLinkId())
+        || link.getParkedVehicle(id) != vehicle) {
+      throw failure.apply("Vehicle not physically parked at " + start);
+    }
+    return missing;
   }
 
   QLinkI link(Id<Link> id) {

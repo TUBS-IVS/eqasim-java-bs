@@ -51,9 +51,11 @@ public class HouseholdCoordinatorTest {
     }
 
     private static Scenario scenario() {
-        var scenario = ScenarioUtils.createScenario(ConfigUtils.createConfig());
+        var scenario = ScenarioUtils.createScenario(ConfigUtils.createConfig(new HouseholdVehicleConfigGroup()));
         var vehicles = scenario.getVehicles();
-        vehicles.addVehicleType(vehicles.getFactory().createVehicleType(Id.create("car_1", VehicleType.class)));
+        for (var type : List.of("car_1", "default_car")) {
+            vehicles.addVehicleType(vehicles.getFactory().createVehicleType(Id.create(type, VehicleType.class)));
+        }
         return scenario;
     }
 
@@ -171,7 +173,7 @@ public class HouseholdCoordinatorTest {
             Assert.assertTrue(threads.stream().allMatch(t -> t.isDaemon() && t.getName().startsWith("household-cars-")));
             int calls = created.stream().mapToInt(evaluator -> evaluator.calls).sum();
             var numbers = Pattern.compile("Resident households=200, repairs=200, extra DMC evaluations=" + calls
-                    + ", choiceHouseholds=200, evaluationSeconds=(\\d+\\.\\d+), wallSeconds=(\\d+\\.\\d+), threads=8")
+                    + ", choiceHouseholds=200, evaluationSeconds=(\\d+\\.\\d+), wallSeconds=(\\d+\\.\\d+), threads=8, unresolved=0, driverHouseholds=200")
                     .matcher(line);
             Assert.assertTrue(line, numbers.matches());
         }
@@ -186,6 +188,12 @@ public class HouseholdCoordinatorTest {
     /** The one line the coordinator logs while the action runs. */
     private static String logged(Runnable action) {
         var lines = new ArrayList<String>();
+        logTo(lines, action);
+        Assert.assertEquals(1, lines.size());
+        return lines.getFirst();
+    }
+
+    private static void logTo(List<String> lines, Runnable action) {
         var appender = new AbstractAppender("household-coordinator-test", null, null, false, null) {
             @Override
             public void append(LogEvent event) {
@@ -201,8 +209,6 @@ public class HouseholdCoordinatorTest {
             logger.removeAppender(appender);
             appender.stop();
         }
-        Assert.assertEquals(1, lines.size());
-        return lines.getFirst();
     }
 
     @Test
@@ -517,9 +523,7 @@ public class HouseholdCoordinatorTest {
             var scenario = household(200);
             var home = scenario.getHouseholds().getHouseholds().values().iterator().next();
             home.getAttributes().putAttribute("usualCarUsePair", "2,1");
-            var config = new HouseholdVehicleConfigGroup();
-            config.setPreference(value);
-            scenario.getConfig().addModule(config);
+            HouseholdVehicleConfigGroup.get(scenario.getConfig()).setPreference(value);
             new HouseholdCoordinator(scenario, false, (person, denied, prices) ->
                     day(person, denied, person.getId().equals(Id.createPersonId(1)) ? 5 : 4.75)).coordinate();
             var person = scenario.getPopulation().getPersons().get(Id.createPersonId(2));
@@ -552,5 +556,175 @@ public class HouseholdCoordinatorTest {
         Assert.assertThrows(IllegalStateException.class, coordinator::coordinate);
         scenario.getHouseholds().getHouseholds().values().iterator().next().getVehicleIds().clear();
         Assert.assertThrows(IllegalStateException.class, coordinator::coordinate);
+    }
+
+    /** Every evaluated day keeps the car, whatever is denied. */
+    private static HouseholdDayChoice.Result protectedDay(Person person, Set<Integer> denied, Map<Integer, Boolean> prices) {
+        return day(person, Set.of(), 5);
+    }
+
+    private static HouseholdVehicleConfigGroup settings(Scenario scenario) {
+        return HouseholdVehicleConfigGroup.get(scenario.getConfig());
+    }
+
+    private static Household home(Scenario scenario, int number) {
+        return scenario.getHouseholds().getHouseholds().get(Id.create(number, Household.class));
+    }
+
+    private static Plan plan(Scenario scenario, int person) {
+        return scenario.getPopulation().getPersons().get(Id.createPersonId(person)).getSelectedPlan();
+    }
+
+    private static void addVehicle(Scenario scenario, String id, String type) {
+        var vehicles = scenario.getVehicles();
+        vehicles.addVehicle(vehicles.getFactory().createVehicle(Id.createVehicleId(id),
+                vehicles.getVehicleTypes().get(Id.create(type, VehicleType.class))));
+    }
+
+    /** Both car legs of the person use this car of this type and have the departure times of the plan. */
+    private static void assertDrives(Scenario scenario, int person, String car, String type) {
+        var legs = TripStructureUtils.getLegs(plan(scenario, person));
+        Assert.assertEquals(2, legs.size());
+        for (var leg : legs) {
+            Assert.assertEquals("car", leg.getMode());
+            Assert.assertEquals(car, ((NetworkRoute) leg.getRoute()).getVehicleId().toString());
+            Assert.assertTrue(leg.getDepartureTime().isDefined());
+        }
+        Assert.assertEquals(type, scenario.getVehicles().getVehicles().get(Id.createVehicleId(car)).getType().getId().toString());
+    }
+
+    @Test
+    public void anUnsolvableHouseholdKeepsItsDaysOnRoutingCarsBelowTheLimit() {
+        var scenario = scenario();
+        addHousehold(scenario, 1, "1:car", 200);
+        addHousehold(scenario, 2, "3:car", 500);
+        addVehicle(scenario, "2:car", "default_car");
+        addVehicle(scenario, "4:car", "default_car");
+        settings(scenario).setMaxUnresolvedShare(0.5);
+        plan(scenario, 1).setScore(17.0);
+        var lines = new ArrayList<String>();
+        logTo(lines, new HouseholdCoordinator(scenario, false, HouseholdCoordinatorTest::protectedDay)::coordinate);
+
+        assertDrives(scenario, 1, "1:routing", "default_car"); // the household car belongs to this person
+        assertDrives(scenario, 2, "2:car", "default_car");
+        assertDrives(scenario, 3, "3:car", "car_1");
+        assertDrives(scenario, 4, "3:car", "car_1");
+        Assert.assertEquals(17.0, plan(scenario, 1).getScore(), 0);
+        Assert.assertEquals(true, home(scenario, 1).getAttributes().getAttribute("householdCarsUnresolved"));
+        Assert.assertNull(home(scenario, 2).getAttributes().getAttribute("householdCarsUnresolved"));
+        Assert.assertEquals(5, scenario.getVehicles().getVehicles().size());
+        Assert.assertEquals(2, lines.size());
+        Assert.assertTrue(lines.getFirst(), lines.getFirst().endsWith("unresolved=1, driverHouseholds=2"));
+        Assert.assertTrue(lines.getLast(), lines.getLast().contains("1 of 2") && lines.getLast().endsWith(": 1"));
+    }
+
+    @Test
+    public void aDayThatCannotBeReadIsUnresolvedToo() {
+        var scenario = household(500);
+        settings(scenario).setMaxUnresolvedShare(1);
+        // The return leaves from a place where the car is not.
+        ((NetworkRoute) TripStructureUtils.getLegs(plan(scenario, 1)).getLast().getRoute()).setStartLinkId(Id.createLinkId("other"));
+        new HouseholdCoordinator(scenario, false, HouseholdCoordinatorTest::protectedDay).coordinate();
+        assertDrives(scenario, 1, "1:routing", "default_car");
+        assertDrives(scenario, 2, "2:routing", "default_car");
+        Assert.assertEquals(true, home(scenario, 1).getAttributes().getAttribute("householdCarsUnresolved"));
+    }
+
+    @Test
+    public void aProtectedTourOfAnIneligibleDriverIsUnresolvedToo() {
+        var scenario = household(500);
+        settings(scenario).setMaxUnresolvedShare(1);
+        plan(scenario, 2).getPerson().getAttributes().putAttribute("hasLicense", "no");
+        new HouseholdCoordinator(scenario, false, HouseholdCoordinatorTest::protectedDay).coordinate();
+        assertDrives(scenario, 1, "1:routing", "default_car");
+        assertDrives(scenario, 2, "2:routing", "default_car");
+    }
+
+    @Test
+    public void aSolvedHouseholdLosesTheMark() {
+        var scenario = household(200);
+        settings(scenario).setMaxUnresolvedShare(1);
+        var coordinator = new HouseholdCoordinator(scenario, false, HouseholdCoordinatorTest::protectedDay);
+        coordinator.coordinate();
+        assertDrives(scenario, 2, "2:routing", "default_car");
+        end(plan(scenario, 2).getPerson(), 500, 700);
+        coordinator.coordinate();
+        assertDrives(scenario, 1, "shared", "car_1");
+        assertDrives(scenario, 2, "shared", "car_1");
+        Assert.assertNull(home(scenario, 1).getAttributes().getAttribute("householdCarsUnresolved"));
+
+        end(plan(scenario, 2).getPerson(), 200, 700);
+        coordinator.coordinate();
+        Assert.assertNotNull(home(scenario, 1).getAttributes().getAttribute("householdCarsUnresolved"));
+        for (int person : List.of(1, 2)) {
+            var walking = day(plan(scenario, person).getPerson(), Set.of(0, 1), 0).plan();
+            PopulationUtils.copyFromTo(walking, plan(scenario, person));
+        }
+        coordinator.coordinate();
+        Assert.assertNull("nobody drives", home(scenario, 1).getAttributes().getAttribute("householdCarsUnresolved"));
+    }
+
+    @Test
+    public void theRunStopsAboveTheLimitAndNamesTheHouseholds() {
+        for (int threads : List.of(1, 8)) {
+            var scenario = conflictingHouseholds(25);
+            addHousehold(scenario, 26, "car of 26", 500);
+            var visited = ConcurrentHashMap.<Integer>newKeySet();
+            var failure = Assert.assertThrows(IllegalStateException.class, new HouseholdCoordinator(scenario, false,
+                    () -> (person, denied, prices) -> {
+                        visited.add(home(person));
+                        return protectedDay(person, denied, prices);
+                    }, threads)::coordinate);
+            Assert.assertEquals(25, visited.size());
+            Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("25 of 26")
+                    && failure.getMessage().contains("share 0.961538") && failure.getMessage().contains("maxUnresolvedShare 0.0")
+                    && failure.getMessage().endsWith(": 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, ..."));
+        }
+    }
+
+    @Test
+    public void aBrokenRouteStaysAnErrorAndComesBeforeTheLimit() {
+        var scenario = conflictingHouseholds(3);
+        // Household 2 cannot be read, and behind the unreachable car one of its routes is missing.
+        var legs = TripStructureUtils.getLegs(plan(scenario, 3));
+        var elements = plan(scenario, 3).getPlanElements();
+        elements.addAll(HouseholdScheduleTest.commute(3, "H", 900, 1200).getPlanElements().subList(1, 5));
+        ((Activity) elements.get(4)).setEndTime(900);
+        ((NetworkRoute) legs.getLast().getRoute()).setStartLinkId(Id.createLinkId("other"));
+        TripStructureUtils.getLegs(plan(scenario, 3)).getLast().setRoute(null);
+        var failure = Assert.assertThrows(IllegalStateException.class,
+                new HouseholdCoordinator(scenario, false, HouseholdCoordinatorTest::protectedDay)::coordinate);
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("household 2:"));
+        Assert.assertEquals("Missing physical car route for 3 trip 3", failure.getCause().getMessage());
+    }
+
+    @Test
+    public void oneAndEightThreadsGiveTheSameMarksAndRoutingCars() {
+        var results = new HashSet<List<Object>>();
+        for (int threads : List.of(1, 8)) {
+            var scenario = conflictingHouseholds(200);
+            settings(scenario).setMaxUnresolvedShare(0.5);
+            new HouseholdCoordinator(scenario, false, () -> (person, denied, prices) -> home(person) % 4 == 0
+                    ? protectedDay(person, denied, prices) : day(person, denied, 10), threads).coordinate();
+            var marked = scenario.getHouseholds().getHouseholds().values().stream()
+                    .filter(home -> home.getAttributes().getAttribute("householdCarsUnresolved") != null)
+                    .map(home -> home.getId().toString()).toList();
+            Assert.assertEquals(50, marked.size());
+            var cars = List.copyOf(scenario.getVehicles().getVehicles().keySet());
+            Assert.assertEquals(300, cars.size());
+            results.add(List.of(marked, cars, modesAndVehicles(scenario)));
+        }
+        Assert.assertEquals(1, results.size());
+    }
+
+    @Test
+    public void theLimitIsAShareAndDefaultsToZero() {
+        var settings = new HouseholdVehicleConfigGroup();
+        Assert.assertEquals("0.0", settings.getValue("maxUnresolvedShare"));
+        settings.addParam("maxUnresolvedShare", "0.001");
+        Assert.assertEquals(0.001, settings.getMaxUnresolvedShare(), 0);
+        for (double value : List.of(-0.1, 1.1, Double.NaN, Double.POSITIVE_INFINITY)) {
+            Assert.assertThrows(IllegalArgumentException.class, () -> settings.setMaxUnresolvedShare(value));
+        }
     }
 }

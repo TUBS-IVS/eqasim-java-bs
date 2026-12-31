@@ -13,6 +13,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -38,6 +39,7 @@ import org.matsim.core.utils.timing.TimeInterpretation;
 import org.matsim.core.utils.timing.TimeTracker;
 import org.matsim.households.Household;
 import org.matsim.vehicles.Vehicle;
+import org.matsim.vehicles.VehicleType;
 
 import com.google.inject.Inject;
 import com.google.inject.Provider;
@@ -48,9 +50,25 @@ import com.google.inject.Provider;
  * <p>The checks across households run first and on one thread. Then the workers take the households in the order of the
  * file. A worker writes only the plans and attributes of its household and an evaluation reads no other household, so the
  * result does not depend on the number of threads.
+ *
+ * <p>A household without a lawful use of its cars stays unresolved: its members keep their selected days, all of them
+ * drive routing cars of their own and the household carries the attribute {@value #UNRESOLVED}, until a later pass solves
+ * it or none of its members needs a car any more. The workers only decide which households these are. Vehicle ids, new
+ * vehicles and attributes follow on the calling thread after the pool has ended, in the order of the file.
+ *
+ * <p>The run stops if the unresolved households exceed {@link HouseholdVehicleConfigGroup#getMaxUnresolvedShare()} of the
+ * resident households with a driver. These are the households in which, in this pass, a member has a car leg or may get
+ * one by a choice under the tariff of a household car.
+ *
+ * <p>The standalone pass writes neither vehicles nor households. That needs no hand-over: the pass before iteration 0 of
+ * the run coordinates again and creates the routing cars it needs.
  */
 public final class HouseholdCoordinator implements BeforeMobsimListener, StandaloneModeChoicePerformer.AfterChoice {
     static final String STOCK_COUNT = "householdVehicleCountV1";
+    static final String UNRESOLVED = "householdCarsUnresolved";
+    /** Type of the cars that belong to no household and only make a person's car trips routable. */
+    static final String ROUTING_CAR_TYPE = "default_car";
+    private static final int NAMED_HOUSEHOLDS = 20;
 
     @FunctionalInterface
     interface Evaluate {
@@ -151,12 +169,81 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
             throw new IllegalStateException("Interrupted while coordinating household cars", e);
         }
         queue.throwFirstFailure();
+        var unresolved = workers.stream().flatMap(w -> w.unresolved.stream()).sorted().map(households::get).toList();
+        int driverHouseholds = workers.stream().mapToInt(w -> w.driverHouseholds).sum();
         // One parseable line per pass. The evaluation seconds are summed over all threads, without creating the evaluators.
         LogManager.getLogger(getClass()).info(String.format(Locale.ROOT, "Resident households=%d, repairs=%d, "
-                + "extra DMC evaluations=%d, choiceHouseholds=%d, evaluationSeconds=%.3f, wallSeconds=%.3f, threads=%d",
+                + "extra DMC evaluations=%d, choiceHouseholds=%d, evaluationSeconds=%.3f, wallSeconds=%.3f, threads=%d, "
+                + "unresolved=%d, driverHouseholds=%d",
                 households.size(), workers.stream().mapToInt(w -> w.repairs).sum(),
                 workers.stream().mapToInt(w -> w.evaluations).sum(), workers.stream().mapToInt(w -> w.choices).sum(),
-                workers.stream().mapToLong(w -> w.evaluationNanos).sum() / 1e9, (System.nanoTime() - start) / 1e9, threads));
+                workers.stream().mapToLong(w -> w.evaluationNanos).sum() / 1e9, (System.nanoTime() - start) / 1e9, threads,
+                unresolved.size(), driverHouseholds));
+        if (!unresolved.isEmpty()) {
+            checkLimit(unresolved, driverHouseholds);
+            unresolved.forEach(this::useRoutingCars);
+        }
+    }
+
+    private void checkLimit(List<Residents> unresolved, int driverHouseholds) {
+        double share = (double) unresolved.size() / driverHouseholds;
+        double limit = HouseholdVehicleConfigGroup.get(scenario.getConfig()).getMaxUnresolvedShare();
+        String message = String.format(Locale.ROOT, "No lawful whole-day allocation of the household cars for %d of %d "
+                + "resident households with a driver (share %.6f, maxUnresolvedShare %s): %s%s", unresolved.size(),
+                driverHouseholds, share, limit, unresolved.stream().limit(NAMED_HOUSEHOLDS)
+                        .map(household -> household.home().getId().toString()).collect(Collectors.joining(", ")),
+                unresolved.size() > NAMED_HOUSEHOLDS ? ", ..." : "");
+        if (share > limit) {
+            throw new IllegalStateException(message);
+        }
+        LogManager.getLogger(getClass()).warn(message);
+    }
+
+    /** Also the owner of a household car leaves it at home, so no car of the household has to be handed over. */
+    private void useRoutingCars(Residents household) {
+        for (var person : household.members()) {
+            var routes = carRoutes(person);
+            if (!routes.isEmpty()) {
+                var car = routingCar(person.getId());
+                routes.forEach(route -> route.setVehicleId(car));
+            }
+        }
+        household.home().getAttributes().putAttribute(UNRESOLVED, true);
+    }
+
+    private Id<Vehicle> routingCar(Id<Person> person) {
+        var vehicles = scenario.getVehicles();
+        var own = vehicles.getVehicles().get(Id.createVehicleId(person + ":car"));
+        if (isRoutingCar(own)) {
+            return own.getId();
+        }
+        var id = Id.createVehicleId(person + ":routing");
+        if (!vehicles.getVehicles().containsKey(id)) {
+            var type = vehicles.getVehicleTypes().get(Id.create(ROUTING_CAR_TYPE, VehicleType.class));
+            if (type == null) {
+                throw new IllegalStateException("Missing vehicle type " + ROUTING_CAR_TYPE + " for the routing car " + id);
+            }
+            vehicles.addVehicle(vehicles.getFactory().createVehicle(id, type));
+        }
+        return id;
+    }
+
+    static boolean isRoutingCar(Vehicle vehicle) {
+        return vehicle != null && ROUTING_CAR_TYPE.equals(vehicle.getType().getId().toString());
+    }
+
+    private static List<NetworkRoute> carRoutes(Person person) {
+        var routes = new ArrayList<NetworkRoute>();
+        int index = 0;
+        for (var trip : TripStructureUtils.getTrips(person.getSelectedPlan())) {
+            for (var leg : trip.getLegsOnly()) {
+                if (TransportMode.car.equals(leg.getMode())) {
+                    routes.add(HouseholdSchedule.carRoute(leg, person.getId(), index));
+                }
+            }
+            index++;
+        }
+        return routes;
     }
 
     /** Everything that needs a view across households, before the first of them is changed. */
@@ -166,6 +253,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         var members = new HashSet<Id<Person>>();
         for (var home : scenario.getHouseholds().getHouseholds().values()) {
             home.getAttributes().removeAttribute("c1SwitchThreshold");
+            home.getAttributes().removeAttribute(UNRESOLVED);
             var count = home.getAttributes().getAttribute(STOCK_COUNT);
             if (count == null && home.getVehicleIds().isEmpty() && home.getMemberIds().stream()
                     .map(scenario.getPopulation().getPersons()::get)
@@ -178,7 +266,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
             var cars = new ArrayList<Car>();
             for (var id : home.getVehicleIds()) {
                 var vehicle = scenario.getVehicles().getVehicles().get(id);
-                if (!stock.add(id) || vehicle == null || "default_car".equals(vehicle.getType().getId().toString())) {
+                if (!stock.add(id) || vehicle == null || isRoutingCar(vehicle)) {
                     throw new IllegalStateException("Duplicate, absent or placeholder household vehicle " + id);
                 }
                 Object drive = vehicle.getAttributes().getAttribute("powertrain");
@@ -280,6 +368,9 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         final int number;
         final Queue queue;
         Evaluate evaluate;
+        /** Indices of the households without a lawful day. */
+        final List<Integer> unresolved = new ArrayList<>();
+        int driverHouseholds;
         int repairs;
         int choices;
         int evaluations;
@@ -294,7 +385,9 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         public void run() {
             for (int index = queue.take(); index >= 0; index = queue.take()) {
                 try {
-                    coordinate(queue.households.get(index), queue.times, queue.initialChoice, this);
+                    if (!coordinate(queue.households.get(index), queue.times, queue.initialChoice, this)) {
+                        unresolved.add(index);
+                    }
                 } catch (Throwable e) { // kept for the calling thread, errors included
                     queue.fail(index, e);
                 }
@@ -315,7 +408,8 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         }
     }
 
-    private void coordinate(Residents household, TravelTime times, boolean initialChoice, Worker worker) {
+    /** @return false if the household has no lawful use of its cars */
+    private boolean coordinate(Residents household, TravelTime times, boolean initialChoice, Worker worker) {
         var cars = household.cars();
         var drivers = new ArrayList<Day>();
         var reconsider = new HashSet<Id<Person>>();
@@ -369,8 +463,28 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 }
             }
         }
-        if (!drivers.isEmpty() && allocate(household.home(), drivers, cars, reconsider, frozen, worker)) {
-            worker.repairs++;
+        if (drivers.isEmpty()) {
+            return true;
+        }
+        worker.driverHouseholds++;
+        if (allocate(household.home(), drivers, cars, reconsider, frozen, worker)) {
+            return true;
+        }
+        for (var person : household.members()) {
+            carRoutes(person); // a missing route is broken input and must not hide behind the unsolvable day
+            setDepartures(person.getSelectedPlan());
+        }
+        return false;
+    }
+
+    /** QSim orders requests by the final sequential departure, not a stale route hint. */
+    private void setDepartures(Plan plan) {
+        var time = new TimeTracker(interpretation);
+        for (var element : plan.getPlanElements()) {
+            if (element instanceof Leg leg && TransportMode.car.equals(leg.getMode())) {
+                leg.setDepartureTime(time.getTime().seconds());
+            }
+            time.addElement(element);
         }
     }
 
@@ -387,6 +501,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 && ("all".equals(availability) || "some".equals(availability));
     }
 
+    /** @return false if there is no lawful choice. The selected plans are unchanged then. */
     private boolean allocate(Household home, List<Day> proposed, List<Car> cars, Set<Id<Person>> reconsider,
                              Set<Id<Person>> frozen, Worker worker) {
         var options = proposed.stream().map(List::of).toList();
@@ -435,8 +550,10 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
             }
         }
         if (choice == null) {
-            throw new IllegalStateException("No lawful whole-day allocation for household " + home.getId()
-                    + ", vehicles " + home.getVehicleIds() + ", members " + home.getMemberIds());
+            return false;
+        }
+        if (repair) {
+            worker.repairs++;
         }
         choice.bind();
         for (var day : choice.days()) {
@@ -446,16 +563,9 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 PopulationUtils.copyFromTo(plan, selected);
                 selected.setScore(null);
             }
-            // QSim orders requests by the final sequential departure, not a stale route hint.
-            var time = new TimeTracker(interpretation);
-            for (var element : selected.getPlanElements()) {
-                if (element instanceof Leg leg && TransportMode.car.equals(leg.getMode())) {
-                    leg.setDepartureTime(time.getTime().seconds());
-                }
-                time.addElement(element);
-            }
+            setDepartures(selected);
         }
-        return repair;
+        return true;
     }
 
     private static boolean contested(Day day, List<Day> proposed, List<Car> cars) {

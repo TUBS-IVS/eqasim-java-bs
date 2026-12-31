@@ -3,6 +3,7 @@ package org.eqasim.braunschweig.household;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -55,6 +56,13 @@ final class HouseholdVehicleChain {
     }
   }
 
+  /**
+   * The cars of one iteration: the ordered household cars, and the routing cars of the unresolved
+   * households with the link of their first drive.
+   */
+  record Cars(
+      Map<Id<Vehicle>, HouseholdVehicleChain> household, Map<Vehicle, Id<Link>> routing) {}
+
   final Vehicle vehicle;
   private final Id<Household> householdId;
   private final List<Use> uses = new ArrayList<>();
@@ -67,10 +75,11 @@ final class HouseholdVehicleChain {
     this.householdId = householdId;
   }
 
-  static Map<Id<Vehicle>, HouseholdVehicleChain> prepare(Scenario scenario) {
+  static Cars prepare(Scenario scenario) {
     var cars = new HashMap<Id<Vehicle>, HouseholdVehicleChain>();
+    var routing = new LinkedHashMap<Vehicle, Id<Link>>();
     for (Household household : scenario.getHouseholds().getHouseholds().values()) {
-      if (household.getVehicleIds().isEmpty()) {
+      if (household.getVehicleIds().isEmpty() && !unresolved(household)) {
         continue;
       }
       for (Id<Person> member : household.getMemberIds()) {
@@ -79,7 +88,7 @@ final class HouseholdVehicleChain {
           throw new IllegalStateException(
               "Missing household driver or selected plan for " + member);
         }
-        addPlan(cars, scenario, household, person);
+        addPlan(cars, routing, scenario, household, person);
       }
     }
     var links = scenario.getNetwork().getLinks();
@@ -106,11 +115,22 @@ final class HouseholdVehicleChain {
     for (HouseholdVehicleChain chain : cars.values()) {
       VehicleUtils.setInitialLinkId(chain.vehicle, chain.first().from());
     }
-    return cars;
+    routing.forEach(VehicleUtils::setInitialLinkId);
+    return new Cars(cars, routing);
   }
 
+  private static boolean unresolved(Household household) {
+    return Boolean.TRUE.equals(
+        household.getAttributes().getAttribute(HouseholdCoordinator.UNRESOLVED));
+  }
+
+  /**
+   * Orders the household cars of a plan. A routing car is driven by its person only and left to the
+   * ordinary departure handler, but only an unresolved household may use one.
+   */
   private static void addPlan(
       Map<Id<Vehicle>, HouseholdVehicleChain> cars,
+      Map<Vehicle, Id<Link>> routing,
       Scenario scenario,
       Household household,
       Person person) {
@@ -124,6 +144,14 @@ final class HouseholdVehicleChain {
       for (Leg leg : trip.getLegsOnly()) {
         if (!TransportMode.car.equals(leg.getMode())) {
           continue;
+        }
+        if (unresolved(household) && leg.getRoute() instanceof NetworkRoute route) {
+          Vehicle car = scenario.getVehicles().getVehicles().get(route.getVehicleId());
+          if (HouseholdCoordinator.isRoutingCar(car)) {
+            routing.putIfAbsent(car, route.getStartLinkId());
+            carLeg++;
+            continue;
+          }
         }
         double planned = leg.getDepartureTime().orElse(Double.NaN);
         if (!(leg.getRoute() instanceof NetworkRoute route)

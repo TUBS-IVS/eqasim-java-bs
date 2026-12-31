@@ -63,6 +63,10 @@ import org.matsim.core.population.routes.NetworkRoute;
 import org.matsim.core.population.routes.RouteUtils;
 import org.matsim.core.scenario.ScenarioUtils;
 import org.matsim.households.Household;
+import org.matsim.households.HouseholdsReaderV10;
+import org.matsim.households.HouseholdsWriterV10;
+import org.matsim.vehicles.MatsimVehicleReader;
+import org.matsim.vehicles.MatsimVehicleWriter;
 import org.matsim.vehicles.Vehicle;
 import org.matsim.vehicles.VehicleType;
 import org.matsim.vehicles.VehicleUtils;
@@ -492,6 +496,133 @@ public class HouseholdVehicleQSimModuleTest {
     assertEquals(603, homeEntries().get(1).getTime(), 0);
     assertTrue(homeEntries().stream().allMatch(event -> event.getVehicleId().equals(FIRST)));
     assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
+  }
+
+  /**
+   * A and B drive at the same time, C drives home from work twice. One car, whose owner is A. The
+   * modes are fixed.
+   */
+  private HouseholdCoordinator unsolvableHousehold() {
+    config.addModule(new HouseholdVehicleConfigGroup());
+    HouseholdVehicleConfigGroup.get(config).setMaxUnresolvedShare(1);
+    VehicleType type = VehicleUtils.createVehicleType(Id.create("default_car", VehicleType.class));
+    type.setNetworkMode(TransportMode.car);
+    scenario.getVehicles().addVehicleType(type);
+    household.getVehicleIds().clear();
+    household.addVehicleId(FIRST);
+    household.getAttributes().putAttribute("householdVehicleCountV1", 1);
+    roundTrip(driver("A", FIRST), FIRST, 100, 100, 700);
+    roundTrip(driver("B", FIRST), FIRST, 150, 150, 700);
+    Plan apart = driver("C", FIRST);
+    ((Activity) apart.getPlanElements().getFirst()).setEndTime(50);
+    for (double back : List.of(300.0, 1300.0)) {
+      Leg walk = factory.createLeg(TransportMode.walk);
+      walk.setRoute(RouteUtils.createGenericRouteImpl(HOME, WORK));
+      walk.getRoute().setTravelTime(100);
+      walk.setTravelTime(100);
+      apart.addLeg(walk);
+      Activity work = factory.createActivityFromLinkId("work", WORK);
+      work.setEndTime(back);
+      apart.addActivity(work);
+      apart.addLeg(leg(FIRST, back, WORK, BACK, HOME));
+      Activity home = factory.createActivityFromLinkId("home", HOME);
+      if (back < 1000) {
+        home.setEndTime(1000);
+      }
+      apart.addActivity(home);
+    }
+    for (var person : scenario.getPopulation().getPersons().values()) {
+      person.getAttributes().putAttribute("hasLicense", "yes");
+      person.getAttributes().putAttribute("age", 40);
+      person.getAttributes().putAttribute("carAvailability", "some");
+    }
+    return new HouseholdCoordinator(
+        scenario,
+        false,
+        (person, denied, prices) ->
+            new HouseholdDayChoice.Result(
+                HouseholdPlanCopy.copyPlan(person.getSelectedPlan(), person), 5));
+  }
+
+  private void assertRoutingCarsDrove() {
+    var trips = new HashMap<String, List<String>>();
+    for (var entry : eventsOfType(VehicleEntersTrafficEvent.class)) {
+      assertEquals(entry.getPersonId() + ":routing", entry.getVehicleId().toString());
+      trips
+          .computeIfAbsent(entry.getPersonId().toString(), person -> new ArrayList<>())
+          .add(entry.getLinkId().toString());
+    }
+    assertEquals(
+        Map.of("A", List.of("H", "W"), "B", List.of("H", "W"), "C", List.of("W", "W")), trips);
+    assertEquals(6, eventsOfType(VehicleLeavesTrafficEvent.class).size());
+    assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
+    assertTrue(eventsNamed("householdVehicleReady").isEmpty());
+    // Every car starts where its first drive does, and the household car stays out of the traffic.
+    assertEquals(
+        Map.of(
+            Id.createVehicleId("A:routing"),
+            HOME,
+            Id.createVehicleId("B:routing"),
+            HOME,
+            Id.createVehicleId("C:routing"),
+            WORK),
+        initiallyParked);
+  }
+
+  @Test
+  public void routingCarsOfAnUnresolvedHouseholdDrive() {
+    config.qsim().setVehicleBehavior(VehicleBehavior.teleport);
+    unsolvableHousehold().coordinate();
+    run(true);
+    assertRoutingCarsDrove();
+
+    household.getAttributes().removeAttribute("householdCarsUnresolved");
+    assertThrows(IllegalStateException.class, () -> HouseholdVehicleChain.prepare(scenario));
+  }
+
+  @Test
+  public void theRunCreatesTheRoutingCarsOfTheStandalonePassAgain() throws IOException {
+    config.qsim().setVehicleBehavior(VehicleBehavior.teleport);
+    var coordinator = unsolvableHousehold();
+    coordinator.coordinate();
+    // The standalone pass hands over its plans only. Vehicles and households are read as before it.
+    String file = temporaryFolder.newFile("plans.xml.gz").getAbsolutePath();
+    new PopulationWriter(scenario.getPopulation()).write(file);
+    for (String name : List.of("A", "B", "C")) {
+      scenario.getPopulation().removePerson(Id.createPersonId(name));
+      scenario.getVehicles().removeVehicle(Id.createVehicleId(name + ":routing"));
+    }
+    household.getAttributes().removeAttribute("householdCarsUnresolved");
+    new PopulationReader(scenario).readFile(file);
+    coordinator.notifyBeforeMobsim(new BeforeMobsimEvent(null, 0, false));
+    run(true);
+    assertRoutingCarsDrove();
+
+    // The files at the end of the run have the cars and the mark.
+    String vehicles = temporaryFolder.newFile("vehicles.xml.gz").getAbsolutePath();
+    String households = temporaryFolder.newFile("households.xml.gz").getAbsolutePath();
+    new MatsimVehicleWriter(scenario.getVehicles()).writeFile(vehicles);
+    new HouseholdsWriterV10(scenario.getHouseholds()).writeFile(households);
+    Scenario written = ScenarioUtils.createScenario(ConfigUtils.createConfig());
+    new MatsimVehicleReader(written.getVehicles()).readFile(vehicles);
+    new HouseholdsReaderV10(written.getHouseholds()).readFile(households);
+    assertEquals(
+        "default_car",
+        written
+            .getVehicles()
+            .getVehicles()
+            .get(Id.createVehicleId("A:routing"))
+            .getType()
+            .getId()
+            .toString());
+    assertEquals(
+        true,
+        written
+            .getHouseholds()
+            .getHouseholds()
+            .get(household.getId())
+            .getAttributes()
+            .getAttribute("householdCarsUnresolved"));
   }
 
   private void switchCars() {

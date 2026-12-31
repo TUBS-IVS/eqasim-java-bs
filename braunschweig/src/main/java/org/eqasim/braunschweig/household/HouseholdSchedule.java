@@ -91,6 +91,15 @@ final class HouseholdSchedule {
         return home.getLinkId() != null && home.getLinkId().equals(origin.getLinkId());
     }
 
+    /** The route of a car leg. Without one the input is broken, which is never an unsolvable day. */
+    static NetworkRoute carRoute(Leg leg, Id<Person> person, int trip) {
+        if (!(leg.getRoute() instanceof NetworkRoute route) || route.getStartLinkId() == null
+                || route.getEndLinkId() == null) {
+            throw new IllegalArgumentException("Missing physical car route for " + person + " trip " + trip);
+        }
+        return route;
+    }
+
     Day read(Plan plan, double utility, Map<Integer, Boolean> prices, boolean defaultExempt) {
         var time = new TimeTracker(interpretation);
         var person = plan.getPerson().getId();
@@ -110,10 +119,7 @@ final class HouseholdSchedule {
             }
             for (var element : trip.getTripElements()) {
                 if (element instanceof Leg leg && TransportMode.car.equals(leg.getMode())) {
-                    if (!(leg.getRoute() instanceof NetworkRoute route) || route.getStartLinkId() == null
-                            || route.getEndLinkId() == null) {
-                        throw new IllegalArgumentException("Missing physical car route for " + person + " trip " + index);
-                    }
+                    var route = carRoute(leg, person, index);
                     if (routes.isEmpty()) {
                         if (home != null && home != origin && !samePlace(home, origin)) {
                             throw new InfeasibleChain("Unreachable pickup for " + person + " trip " + index);
