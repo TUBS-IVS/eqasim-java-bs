@@ -410,8 +410,10 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         @Override
         public void run() {
             for (int index = queue.take(); index >= 0; index = queue.take()) {
+                var household = queue.households.get(index);
                 try {
-                    var cause = coordinate(queue.households.get(index), queue.times, queue.initialChoice, this);
+                    var cause = HouseholdRoutes.rememberDuring(
+                            () -> coordinate(household, queue.times, queue.initialChoice, this));
                     if (cause != null) {
                         unresolved.put(index, cause);
                     }
