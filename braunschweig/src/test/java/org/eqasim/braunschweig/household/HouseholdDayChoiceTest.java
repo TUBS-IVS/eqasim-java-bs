@@ -432,6 +432,45 @@ public class HouseholdDayChoiceTest {
 		}
 	}
 
+	/** The workers share every singleton of the real mode choice, so this covers more than the coordinator's own state. */
+	@Test
+	public void realDayChoicesDoNotDependOnTheNumberOfThreads() throws Exception {
+		var results = new java.util.HashSet<List<String>>();
+		for (int threads : List.of(1, 8)) {
+			var injector = injector(false, true, true);
+			injector.getInstance(Config.class).global().setNumberOfThreads(threads);
+			var scenario = injector.getInstance(Scenario.class);
+			var fleet = scenario.getVehicles();
+			var type = fleet.getFactory().createVehicleType(Id.create("car_petrol", org.matsim.vehicles.VehicleType.class));
+			fleet.addVehicleType(type);
+			var choice = injector.getInstance(HouseholdDayChoice.class);
+			for (int number = 1; number <= 60; number++) {
+				var household = scenario.getHouseholds().getFactory()
+						.createHousehold(Id.create(number, org.matsim.households.Household.class));
+				household.getAttributes().putAttribute("householdVehicleCountV1", 1);
+				scenario.getHouseholds().getHouseholds().put(household.getId(), household);
+				var car = fleet.getFactory().createVehicle(Id.createVehicleId("car of " + number), type);
+				fleet.addVehicle(car);
+				household.addVehicleId(car.getId());
+				for (String id : List.of(number + "A", number + "B")) {
+					var person = day(id).getPerson();
+					person.getAttributes().putAttribute("hasLicense", "yes");
+					scenario.getPopulation().addPerson(person);
+					household.addMemberId(person.getId());
+					var proposal = choice.evaluate(person, person.getSelectedPlan(), Set.of(), Map.of()).plan();
+					person.addPlan(proposal);
+					person.setSelectedPlan(proposal);
+				}
+			}
+			injector.getInstance(HouseholdCoordinator.class).coordinate();
+			results.add(scenario.getPopulation().getPersons().values().stream().map(Person::getSelectedPlan)
+					.map(plan -> plan.getPerson().getId() + " " + modes(plan) + " " + plan.getAttributes().getAttribute("utility"))
+					.toList());
+		}
+		assertEquals(1, results.size());
+		assertTrue("the shared car changes days", results.iterator().next().stream().anyMatch(day -> day.contains("pt")));
+	}
+
 	private Injector injector(boolean standalone, boolean cap) throws Exception {
 		return injector(standalone, cap, false);
 	}

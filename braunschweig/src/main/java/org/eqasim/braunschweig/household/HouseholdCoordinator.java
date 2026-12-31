@@ -6,8 +6,15 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.eqasim.braunschweig.household.HouseholdSchedule.Car;
@@ -35,7 +42,13 @@ import org.matsim.vehicles.Vehicle;
 import com.google.inject.Inject;
 import com.google.inject.Provider;
 
-/** All personal choices have completed before this hook, including in the standalone pass. */
+/**
+ * All personal choices have completed before this hook, including in the standalone pass.
+ *
+ * <p>The checks across households run first and on one thread. Then the workers take the households in the order of the
+ * file. A worker writes only the plans and attributes of its household and an evaluation reads no other household, so the
+ * result does not depend on the number of threads.
+ */
 public final class HouseholdCoordinator implements BeforeMobsimListener, StandaloneModeChoicePerformer.AfterChoice {
     static final String STOCK_COUNT = "householdVehicleCountV1";
 
@@ -46,32 +59,40 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
 
     private record Request(Set<Integer> denied, Map<Integer, Boolean> prices) {}
 
+    /** One resident household that passed all checks. */
+    private record Residents(Household home, List<Person> members, List<Car> cars) {}
+
     private final Scenario scenario;
     private final HouseholdSchedule schedule;
     private final TimeInterpretation interpretation;
     private final boolean evPricing;
-    private final Evaluate evaluate;
-    private int evaluations;
+    private final Supplier<Evaluate> evaluators;
+    private final int threads;
+    /** One evaluator per worker, kept for the whole run. Empty until a household needs a choice. */
+    private List<Evaluate> workerEvaluators = List.of();
 
     @Inject
     public HouseholdCoordinator(Scenario scenario, Provider<HouseholdDayChoice> choices) {
-        this(scenario, HouseholdVehicleConfigGroup.get(scenario.getConfig()).evPricing, new Evaluate() {
-            private HouseholdDayChoice choice;
-
-            @Override
-            public HouseholdDayChoice.Result run(Person person, Set<Integer> denied, Map<Integer, Boolean> prices) {
-                if (choice == null) {
-                    choice = choices.get();
-                }
-                return choice.evaluate(person, person.getSelectedPlan(), denied, prices);
-            }
-        });
+        this(scenario, HouseholdVehicleConfigGroup.get(scenario.getConfig()).evPricing, () -> {
+            var choice = choices.get();
+            return (person, denied, prices) -> choice.evaluate(person, person.getSelectedPlan(), denied, prices);
+        }, scenario.getConfig().global().getNumberOfThreads());
     }
 
     HouseholdCoordinator(Scenario scenario, boolean evPricing, Evaluate evaluate) {
+        this(scenario, evPricing, () -> evaluate, 1);
+    }
+
+    /** @param evaluators called once per worker, never concurrently: a day choice owns a router and a cache */
+    HouseholdCoordinator(Scenario scenario, boolean evPricing, Supplier<Evaluate> evaluators, int threads) {
+        if (threads < 1) {
+            throw new IllegalArgumentException(
+                    "Coordinating household cars needs at least one thread (global.numberOfThreads), got " + threads);
+        }
         this.scenario = scenario;
         this.evPricing = evPricing;
-        this.evaluate = evaluate;
+        this.evaluators = evaluators;
+        this.threads = threads;
         var config = scenario.getConfig();
         interpretation = TimeInterpretation.create(config);
         schedule = new HouseholdSchedule(interpretation, config.qsim().getTimeStepSize(),
@@ -111,9 +132,36 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
     }
 
     private void coordinate(TravelTime times, boolean initialChoice) {
-        int households = 0;
-        int repairs = 0;
-        evaluations = 0;
+        long start = System.nanoTime();
+        var households = check();
+        var queue = new Queue(households, times, initialChoice);
+        var workers = IntStream.range(0, threads).mapToObj(i -> new Worker(i, queue)).toList();
+        var names = Thread.ofPlatform().daemon().name("household-cars-", 0).factory();
+        // Closing the pool waits for its workers, so none still changes a plan after this method has ended.
+        try (var pool = Executors.newFixedThreadPool(threads, names)) {
+            try {
+                workers.forEach(pool::execute);
+                pool.shutdown();
+                pool.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+            } finally {
+                queue.cancelled = true;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while coordinating household cars", e);
+        }
+        queue.throwFirstFailure();
+        // One parseable line per pass. The evaluation seconds are summed over all threads, without creating the evaluators.
+        LogManager.getLogger(getClass()).info(String.format(Locale.ROOT, "Resident households=%d, repairs=%d, "
+                + "extra DMC evaluations=%d, choiceHouseholds=%d, evaluationSeconds=%.3f, wallSeconds=%.3f, threads=%d",
+                households.size(), workers.stream().mapToInt(w -> w.repairs).sum(),
+                workers.stream().mapToInt(w -> w.evaluations).sum(), workers.stream().mapToInt(w -> w.choices).sum(),
+                workers.stream().mapToLong(w -> w.evaluationNanos).sum() / 1e9, (System.nanoTime() - start) / 1e9, threads));
+    }
+
+    /** Everything that needs a view across households, before the first of them is changed. */
+    private List<Residents> check() {
+        var households = new ArrayList<Residents>();
         var stock = new HashSet<Id<Vehicle>>();
         var members = new HashSet<Id<Person>>();
         for (var home : scenario.getHouseholds().getHouseholds().values()) {
@@ -139,9 +187,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 }
                 cars.add(new Car(id, evPricing && ("bev".equals(drive) || "phev".equals(drive))));
             }
-            var drivers = new ArrayList<Day>();
-            var reconsider = new HashSet<Id<Person>>();
-            var frozen = new HashSet<Id<Person>>();
+            var persons = new ArrayList<Person>();
             for (var member : home.getMemberIds()) {
                 var person = scenario.getPopulation().getPersons().get(member);
                 if (!members.add(member) || person == null) {
@@ -152,59 +198,11 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                     throw new IllegalStateException("Resident " + member + " declares household " + declared
                             + " but is listed in " + home.getId());
                 }
-                var plan = person.getSelectedPlan();
-                boolean drives = TripStructureUtils.getLegs(plan).stream()
-                        .anyMatch(leg -> TransportMode.car.equals(leg.getMode()));
-                boolean innovating = initialChoice || (times != null && plan.getScore() == null);
-                boolean personalPrice = defaultExempt(person);
-                if (evPricing && innovating && eligible(person)
-                        && cars.stream().anyMatch(car -> car.exempt() != personalPrice)
-                        && TripStructureUtils.getTrips(plan).stream()
-                                .anyMatch(trip -> HouseholdSchedule.hasZone(trip.getDestinationActivity()))) {
-                    reconsider.add(member);
-                }
-                if (drives || reconsider.contains(member)) {
-                    if (!innovating) {
-                        frozen.add(member);
-                    }
-                    if (drives && times != null) {
-                        refresh(plan, times);
-                    }
-                    var assigned = new HashMap<Integer, Boolean>();
-                    if (evPricing && !innovating) {
-                        int index = 0;
-                        for (var trip : TripStructureUtils.getTrips(plan)) {
-                            if (!HouseholdSchedule.hasZone(trip.getDestinationActivity())) {
-                                index++;
-                                continue;
-                            }
-                            for (var leg : trip.getLegsOnly()) {
-                                if (TransportMode.car.equals(leg.getMode()) && leg.getRoute() instanceof NetworkRoute r) {
-                                    for (var car : cars) {
-                                        if (car.id().equals(r.getVehicleId())) {
-                                            assigned.put(index, car.exempt());
-                                        }
-                                    }
-                                }
-                            }
-                            index++;
-                        }
-                    }
-                    try {
-                        drivers.add(schedule.read(plan, 0, assigned, personalPrice));
-                    } catch (HouseholdSchedule.InfeasibleChain e) {
-                        // Keep the original plan as input only. It must be replaced by a lawful DMC day.
-                        reconsider.add(member);
-                        drivers.add(new Day(plan, 0, List.of()));
-                    }
-                }
+                persons.add(person);
             }
-            households++;
-            if (!drivers.isEmpty() && allocate(home, drivers, cars, reconsider, frozen)) {
-                repairs++;
-            }
+            households.add(new Residents(home, persons, cars));
         }
-        if (households == 0) {
+        if (households.isEmpty()) {
             throw new IllegalStateException("Missing householdVehicleCountV1 inventory, regenerate the scenario");
         }
         for (Person person : scenario.getPopulation().getPersons().values()) {
@@ -212,8 +210,168 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 throw new IllegalStateException("Resident " + person.getId() + " missing from household inventory");
             }
         }
-        LogManager.getLogger(getClass()).info("Resident households={}, repairs={}, extra DMC evaluations={}",
-                households, repairs, evaluations);
+        return households;
+    }
+
+    /** The households of one pass in the order of the file, and the first of them that failed. */
+    private static final class Queue {
+        final List<Residents> households;
+        final TravelTime times;
+        final boolean initialChoice;
+        volatile boolean cancelled;
+        private final AtomicInteger next = new AtomicInteger();
+        private volatile int failedIndex = Integer.MAX_VALUE;
+        private Throwable failure;
+
+        Queue(List<Residents> households, TravelTime times, boolean initialChoice) {
+            this.households = households;
+            this.times = times;
+            this.initialChoice = initialChoice;
+        }
+
+        /**
+         * The index of the next household, or -1. Households are handed out in order and one before a failed household is
+         * never dropped, so the first failure of the file is found whatever the number of threads.
+         */
+        int take() {
+            int index = next.getAndIncrement();
+            return cancelled || index >= households.size() || index > failedIndex ? -1 : index;
+        }
+
+        synchronized void fail(int index, Throwable cause) {
+            var other = cause;
+            if (index < failedIndex) {
+                other = failure;
+                failedIndex = index;
+                failure = cause;
+            }
+            // Nothing is lost when several households fail. One throwable cannot suppress itself.
+            if (other != null && other != failure) {
+                failure.addSuppressed(other);
+            }
+        }
+
+        synchronized void throwFirstFailure() {
+            if (failure == null) {
+                return;
+            }
+            var id = households.get(failedIndex).home().getId();
+            if (failure instanceof Error error) {
+                LogManager.getLogger(HouseholdCoordinator.class).error("Error while coordinating the cars of household {}", id);
+                throw error;
+            }
+            throw new IllegalStateException("Cannot coordinate the cars of household " + id + ": " + failure, failure);
+        }
+    }
+
+    /**
+     * All evaluators are created together on the first need. A new router advances the seed counter of MatsimRandom, so
+     * thread timing must not decide how many are created.
+     */
+    private synchronized Evaluate evaluator(int worker) {
+        if (workerEvaluators.isEmpty()) {
+            workerEvaluators = Stream.generate(evaluators).limit(threads).toList();
+        }
+        return workerEvaluators.get(worker);
+    }
+
+    /** Works on one household after the other. Its counters are read after the pool has ended. */
+    private final class Worker implements Runnable {
+        final int number;
+        final Queue queue;
+        Evaluate evaluate;
+        int repairs;
+        int choices;
+        int evaluations;
+        long evaluationNanos;
+
+        Worker(int number, Queue queue) {
+            this.number = number;
+            this.queue = queue;
+        }
+
+        @Override
+        public void run() {
+            for (int index = queue.take(); index >= 0; index = queue.take()) {
+                try {
+                    coordinate(queue.households.get(index), queue.times, queue.initialChoice, this);
+                } catch (Throwable e) { // kept for the calling thread, errors included
+                    queue.fail(index, e);
+                }
+            }
+        }
+
+        HouseholdDayChoice.Result evaluate(Person person, Request request) {
+            if (evaluate == null) {
+                evaluate = evaluator(number);
+            }
+            evaluations++;
+            long start = System.nanoTime();
+            try {
+                return evaluate.run(person, request.denied, request.prices);
+            } finally {
+                evaluationNanos += System.nanoTime() - start;
+            }
+        }
+    }
+
+    private void coordinate(Residents household, TravelTime times, boolean initialChoice, Worker worker) {
+        var cars = household.cars();
+        var drivers = new ArrayList<Day>();
+        var reconsider = new HashSet<Id<Person>>();
+        var frozen = new HashSet<Id<Person>>();
+        for (var person : household.members()) {
+            var member = person.getId();
+            var plan = person.getSelectedPlan();
+            boolean drives = TripStructureUtils.getLegs(plan).stream()
+                    .anyMatch(leg -> TransportMode.car.equals(leg.getMode()));
+            boolean innovating = initialChoice || (times != null && plan.getScore() == null);
+            boolean personalPrice = defaultExempt(person);
+            if (evPricing && innovating && eligible(person)
+                    && cars.stream().anyMatch(car -> car.exempt() != personalPrice)
+                    && TripStructureUtils.getTrips(plan).stream()
+                            .anyMatch(trip -> HouseholdSchedule.hasZone(trip.getDestinationActivity()))) {
+                reconsider.add(member);
+            }
+            if (drives || reconsider.contains(member)) {
+                if (!innovating) {
+                    frozen.add(member);
+                }
+                if (drives && times != null) {
+                    refresh(plan, times);
+                }
+                var assigned = new HashMap<Integer, Boolean>();
+                if (evPricing && !innovating) {
+                    int index = 0;
+                    for (var trip : TripStructureUtils.getTrips(plan)) {
+                        if (!HouseholdSchedule.hasZone(trip.getDestinationActivity())) {
+                            index++;
+                            continue;
+                        }
+                        for (var leg : trip.getLegsOnly()) {
+                            if (TransportMode.car.equals(leg.getMode()) && leg.getRoute() instanceof NetworkRoute r) {
+                                for (var car : cars) {
+                                    if (car.id().equals(r.getVehicleId())) {
+                                        assigned.put(index, car.exempt());
+                                    }
+                                }
+                            }
+                        }
+                        index++;
+                    }
+                }
+                try {
+                    drivers.add(schedule.read(plan, 0, assigned, personalPrice));
+                } catch (HouseholdSchedule.InfeasibleChain e) {
+                    // Keep the original plan as input only. It must be replaced by a lawful DMC day.
+                    reconsider.add(member);
+                    drivers.add(new Day(plan, 0, List.of()));
+                }
+            }
+        }
+        if (!drivers.isEmpty() && allocate(household.home(), drivers, cars, reconsider, frozen, worker)) {
+            worker.repairs++;
+        }
     }
 
     private boolean defaultExempt(Person person) {
@@ -230,12 +388,13 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
     }
 
     private boolean allocate(Household home, List<Day> proposed, List<Car> cars, Set<Id<Person>> reconsider,
-                             Set<Id<Person>> frozen) {
+                             Set<Id<Person>> frozen, Worker worker) {
         var options = proposed.stream().map(List::of).toList();
         var choice = proposed.stream().allMatch(day -> eligible(day.plan().getPerson()))
                 ? schedule.choose(options, cars) : null;
         boolean repair = choice == null;
         if (repair || !reconsider.isEmpty()) {
+            worker.choices++;
             var alternatives = new ArrayList<>(options);
             var unchanged = proposed.stream().filter(d -> frozen.contains(d.plan().getPerson().getId())).toList();
             var pending = new ArrayDeque<Integer>();
@@ -256,7 +415,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
             // other driver's loss too, including conflicts exposed by revised days.
             while (!pending.isEmpty()) {
                 int i = pending.removeFirst();
-                var revised = alternatives(proposed.get(i), cars, repair || proposed.size() > 1);
+                var revised = alternatives(proposed.get(i), cars, repair || proposed.size() > 1, worker);
                 alternatives.set(i, revised);
                 for (var it = unexamined.iterator(); it.hasNext();) {
                     int other = it.next();
@@ -269,7 +428,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
             choice = schedule.choose(alternatives, cars);
             if (choice == null && !repair && proposed.size() == 1) {
                 // A price change can produce an unreachable pickup. Retry with car refusals.
-                choice = schedule.choose(List.of(alternatives(proposed.getFirst(), cars, true)), cars);
+                choice = schedule.choose(List.of(alternatives(proposed.getFirst(), cars, true, worker)), cars);
             }
             if (choice != null && cars.size() == 1 && proposed.size() == 2) {
                 choice = applyPreference(home, proposed, alternatives, cars, choice);
@@ -343,7 +502,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
     }
 
     /** Explore only distinct whole-day refusals and price classes exposed by the evaluated days. */
-    private List<Day> alternatives(Day proposed, List<Car> cars, boolean allowRefusals) {
+    private List<Day> alternatives(Day proposed, List<Car> cars, boolean allowRefusals, Worker worker) {
         var person = proposed.plan().getPerson();
         boolean allowed = eligible(person) && !cars.isEmpty();
         boolean defaultPrice = defaultExempt(person);
@@ -383,8 +542,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
             }
             HouseholdDayChoice.Result candidate;
             try {
-                evaluations++;
-                candidate = evaluate.run(person, request.denied, request.prices);
+                candidate = worker.evaluate(person, request);
             } catch (HouseholdDayChoice.NoFeasibleDayException e) {
                 continue;
             }
