@@ -17,15 +17,14 @@ import org.matsim.core.mobsim.qsim.components.QSimComponentsConfig;
 import org.matsim.core.mobsim.qsim.qnetsimengine.QLinkI;
 import org.matsim.core.mobsim.qsim.qnetsimengine.QVehicle;
 import org.matsim.core.mobsim.qsim.qnetsimengine.QVehicleFactory;
-import org.matsim.core.mobsim.qsim.qnetsimengine.vehicle_handler.VehicleHandler;
 import org.matsim.vehicles.Vehicle;
 
-/** Completes population placement and observes the actual handover on the QLink. */
-final class HouseholdVehicleSource
-    implements AgentSource, VehicleHandler, MobsimBeforeCleanupListener {
+/** Completes population placement and keeps the cars of the iteration and the drivers waiting for one. */
+final class HouseholdVehicleSource implements AgentSource, MobsimBeforeCleanupListener {
   final Map<Id<Vehicle>, HouseholdVehicleChain> cars;
   private final Map<Vehicle, Id<Link>> routingCars;
-  final Queue<Request> eligible = new ConcurrentLinkedQueue<>();
+  /** The next drivers of cars that are not at the pickup yet. */
+  final Queue<Request> waitingForCar = new ConcurrentLinkedQueue<>();
   private final QSim qsim;
   private final QVehicleFactory factory;
   private boolean placed;
@@ -106,44 +105,20 @@ final class HouseholdVehicleSource
   }
 
   /** Takes a car that has left the area with its driver from the link on which it did so. */
-  QVehicle takeFromExit(Id<Vehicle> id) {
-    var vehicle = qsim.getVehicles().get(id);
-    QVehicle parked = link(vehicle.getCurrentLinkId()).removeParkedVehicle(id);
+  QVehicle takeFromExit(HouseholdVehicleChain car) {
+    var vehicle = qsim.getVehicles().get(car.vehicle.getId());
+    QVehicle parked = link(vehicle.getCurrentLinkId()).removeParkedVehicle(vehicle.getId());
     if (parked != vehicle) {
-      throw cars.get(id).failure("Not parked on " + vehicle.getCurrentLinkId() + " while outside");
+      throw car.failure("Not parked on " + vehicle.getCurrentLinkId() + " while outside");
     }
     return parked;
   }
 
   @Override
-  public void handleVehicleDeparture(QVehicle vehicle, Link link) {
-    HouseholdVehicleChain car = cars.get(vehicle.getId());
-    if (car != null) {
-      Request request = car.depart(vehicle.getDriver(), link.getId(), eligible);
-      // QLink has handed the car to the driver. Traffic entry may still be delayed by capacity.
-      qsim.getEventsManager()
-          .processEvent(request.ready(qsim.getSimTimer().getTimeOfDay(), vehicle.getId()));
-    }
-  }
-
-  @Override
-  public VehicleArrival handleVehicleArrival(QVehicle vehicle, Link link) {
-    HouseholdVehicleChain car = cars.get(vehicle.getId());
-    if (car != null) {
-      car.checkArrival(vehicle.getDriver(), link.getId());
-    }
-    // The parking handler decides when parking finishes.
-    return null;
-  }
-
-  @Override
-  public void handleInitialVehicleArrival(QVehicle vehicle, Link link) {}
-
-  @Override
   public void notifyMobsimBeforeCleanup(MobsimBeforeCleanupEvent event) {
     if (placed) {
       for (HouseholdVehicleChain car : cars.values()) {
-        car.finish(qsim, eligible);
+        car.finish(qsim);
       }
     }
   }

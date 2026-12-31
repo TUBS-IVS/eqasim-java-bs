@@ -247,32 +247,23 @@ final class HouseholdVehicleChain {
     throw failure("Unscheduled request by " + driver.getId());
   }
 
-  synchronized Request depart(MobsimDriverAgent driver, Id<Link> link, Queue<Request> eligible) {
-    if (waiting == null || waiting.driver() != driver || !waiting.use().from().equals(link)) {
-      throw failure("Unauthorized departure by " + driver.getId() + " at " + link);
+  /** The driver gets the car. If the next one has already asked for it, that request joins the waiting ones. */
+  synchronized void depart(Request request, Queue<Request> waitingForCar) {
+    if (waiting != request) {
+      throw failure("Unauthorized departure by " + request.driver().getId());
     }
-    Request ready = waiting;
     waiting = null;
     next++;
     if (!held.isEmpty() && next < uses.size()) {
       waiting = held.remove(uses.get(next));
       if (waiting != null) {
-        eligible.add(waiting);
+        waitingForCar.add(waiting);
       }
-    }
-    return ready;
-  }
-
-  synchronized void checkArrival(MobsimDriverAgent driver, Id<Link> link) {
-    if (next == 0
-        || !uses.get(next - 1).person().equals(driver.getId())
-        || !uses.get(next - 1).to().equals(link)) {
-      throw failure("Unexpected arrival by " + driver.getId() + " at " + link);
     }
   }
 
   /** Called after the last network step, before QSim clears queues and parked vehicles. */
-  void finish(QSim qsim, Queue<Request> eligible) {
+  void finish(QSim qsim) {
     double now = qsim.getSimTimer().getTimeOfDay();
     if (next > 0) {
       checkLastMovement(qsim, now, uses.get(next - 1));
@@ -285,22 +276,19 @@ final class HouseholdVehicleChain {
       if (request == null) {
         event.getAttributes().put("reason", use.planned() > now ? "afterHorizon" : "notRequested");
       } else {
-        boolean outsideQLink = request != waiting || eligible.contains(request);
-        event.getAttributes().put("reason", outsideQLink ? "waitingForOrder" : "waitingForVehicle");
+        event.getAttributes().put("reason", i == next ? "waitingForVehicle" : "waitingForOrder");
         event.getAttributes().put("requestTime", Double.toString(request.time()));
-        // The normal network cleanup only accounts for drivers already in a QLink queue.
-        if (outsideQLink) {
-          qsim.getEventsManager()
-              .processEvent(
-                  new PersonStuckEvent(
-                      now,
-                      use.person(),
-                      use.from(),
-                      TransportMode.car,
-                      "waitingForHouseholdVehicle"));
-          qsim.getAgentCounter().incLost();
-          qsim.getAgentCounter().decLiving();
-        }
+        // The normal network cleanup does not know drivers who wait for a household car.
+        qsim.getEventsManager()
+            .processEvent(
+                new PersonStuckEvent(
+                    now,
+                    use.person(),
+                    use.from(),
+                    TransportMode.car,
+                    "waitingForHouseholdVehicle"));
+        qsim.getAgentCounter().incLost();
+        qsim.getAgentCounter().decLiving();
       }
       qsim.getEventsManager().processEvent(event);
     }

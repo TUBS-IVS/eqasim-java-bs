@@ -66,7 +66,6 @@ public final class HouseholdVehicleQSimModule extends AbstractQSimModule {
   protected void configureQSim() {
     bind(HouseholdVehicleSource.class).in(Singleton.class);
     addQSimComponentBinding(COMPONENT).to(HouseholdVehicleSource.class);
-    addVehicleHandlerBinding().to(HouseholdVehicleSource.class);
     bind(NetworkModeDepartureHandlerDefaultImpl.class);
     bind(NetworkModeDepartureHandler.class).to(HouseholdVehicleDepartures.class);
   }

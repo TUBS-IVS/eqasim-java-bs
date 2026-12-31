@@ -65,6 +65,8 @@ import org.matsim.core.scenario.ScenarioUtils;
 import org.matsim.households.Household;
 import org.matsim.households.HouseholdsReaderV10;
 import org.matsim.households.HouseholdsWriterV10;
+import org.matsim.lanes.Lane;
+import org.matsim.lanes.LanesUtils;
 import org.matsim.vehicles.MatsimVehicleReader;
 import org.matsim.vehicles.MatsimVehicleWriter;
 import org.matsim.vehicles.Vehicle;
@@ -687,6 +689,40 @@ public class HouseholdVehicleQSimModuleTest {
     var unresolved = eventsNamed("householdVehicleUnresolved");
     assertEquals("afterHorizon", unresolved.getFirst().getAttributes().get("reason"));
     assertEquals("go", unresolved.getFirst().getAttributes().get("link"));
+  }
+
+  /** QSim builds links with lanes by another class, which reports neither departures nor arrivals. */
+  private void useLanes() {
+    config.qsim().setUseLanes(true);
+    var lanes = scenario.getLanes();
+    for (var next : Map.of(HOME, GO, WORK, BACK).entrySet()) {
+      var link = next.getKey();
+      var assignment = lanes.getFactory().createLanesToLinkAssignment(link);
+      var stop = Id.create(link + ".stop", Lane.class);
+      LanesUtils.createAndAddLane(
+          assignment, lanes.getFactory(), Id.create(link + ".ol", Lane.class), 3600, 1000, 0, 1, null, List.of(stop));
+      LanesUtils.createAndAddLane(
+          assignment, lanes.getFactory(), stop, 3600, 500, 0, 1, List.of(next.getValue()), null);
+      lanes.addLanesToLinkAssignment(assignment);
+    }
+  }
+
+  @Test
+  public void carsAreHandedOverOnLinksWithLanesToo() {
+    useLanes();
+    earlyThirdDriver();
+    run(true);
+    assertEquals(List.of("A", "B", "C"), homeDrivers());
+    assertEquals(6, eventsNamed("householdVehicleReady").size());
+    assertTrue(homeEntries().stream().allMatch(event -> event.getVehicleId().equals(FIRST)));
+    assertTrue(eventsNamed("householdVehicleUnresolved").isEmpty());
+    assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
+  }
+
+  @Test
+  public void aCarComesBackOverTheBorderOnLinksWithLanesToo() {
+    useLanes();
+    assertComesBack();
   }
 
   private void switchCars() {
