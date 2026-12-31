@@ -25,6 +25,7 @@ import org.eqasim.core.simulation.mode_choice.filters.FilteredTripsModule;
 import org.eqasim.core.simulation.mode_choice.constraints.leg_time.LegTimeConstraintConfigGroup;
 import org.eqasim.core.simulation.mode_choice.constraints.leg_time.LegTimeConstraintModule;
 import org.eqasim.core.simulation.mode_choice.epsilon.EpsilonModule;
+import org.eqasim.core.simulation.mode_choice.mode_chain.VehicleModeChainModule;
 import org.eqasim.core.simulation.mode_choice.trip_cache.PersonScopedTripCacheModule;
 import org.eqasim.core.simulation.modes.feeder_drt.MultiModeFeederDrtModule;
 import org.eqasim.core.simulation.modes.feeder_drt.config.MultiModeFeederDrtConfigGroup;
@@ -84,6 +85,8 @@ public abstract class EqasimConfigurator {
 		registerModule(new DiscreteModeChoiceModule());
 		// Overrides the DMC trip estimate cache, whose lookups slow down quadratically within an iteration
 		registerModule(new PersonScopedTripCacheModule());
+		// Overrides the DMC tour model by one that does not build the mode chains its vehicle rule rejects
+		registerModule(new VehicleModeChainModule());
 		registerModule(new EqasimComponentsModule());
 		registerModule(new EpsilonModule());
 		registerModule(new EqasimRaptorModule());

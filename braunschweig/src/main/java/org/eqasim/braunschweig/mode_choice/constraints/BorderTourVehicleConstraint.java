@@ -3,12 +3,14 @@ package org.eqasim.braunschweig.mode_choice.constraints;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.eqasim.braunschweig.household.HouseholdDayChoice;
+import org.eqasim.core.simulation.mode_choice.mode_chain.VehicleRuleByTour;
 import org.matsim.api.core.v01.population.Person;
 import org.matsim.contribs.discrete_mode_choice.components.constraints.VehicleTourConstraint;
 import org.matsim.contribs.discrete_mode_choice.components.utils.home_finder.HomeFinder;
@@ -72,7 +74,7 @@ import org.matsim.contribs.discrete_mode_choice.model.tour_based.TourConstraintF
  * rule behaves as described above. Tours outside border tours are unaffected either way:
  * the stock constraint decides there.
  */
-public class BorderTourVehicleConstraint implements TourConstraint {
+public class BorderTourVehicleConstraint implements VehicleRuleByTour {
 	static final String HOME_ACTIVITY_TYPE = "home";
 	static final String OUTSIDE_ACTIVITY_TYPE = "outside";
 
@@ -172,6 +174,12 @@ public class BorderTourVehicleConstraint implements TourConstraint {
 		}
 
 		return true;
+	}
+
+	/** The stock rule outside border tours, so that the mode chains it rejects are not even built there. */
+	@Override
+	public Optional<VehicleTourConstraint> vehicleRule(List<DiscreteModeChoiceTrip> tour) {
+		return delegate instanceof VehicleTourConstraint rule && !isInBorderTour(tour) ? Optional.of(rule) : Optional.empty();
 	}
 
 	private boolean isInBorderTour(List<DiscreteModeChoiceTrip> tour) {
