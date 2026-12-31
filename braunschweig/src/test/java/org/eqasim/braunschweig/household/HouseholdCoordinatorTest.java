@@ -631,6 +631,22 @@ public class HouseholdCoordinatorTest {
     }
 
     @Test
+    public void aDriverWhoComesBackElsewhereOverTheBorderKeepsTheCarAllDay() {
+        var scenario = household(250);
+        // The first person is away from 100 to 310, out at one place and back in at another. The day is fixed.
+        PopulationUtils.copyFromTo(HouseholdScheduleTest.dayWith(1, HouseholdScheduleTest.car("outside", "exit"),
+                HouseholdScheduleTest.beyond("entry"), HouseholdScheduleTest.car("home", "H")), plan(scenario, 1));
+        new HouseholdCoordinator(scenario, false, (person, denied, prices) -> number(person) == 1
+                ? protectedDay(person, denied, prices) : day(person, denied, 10)).coordinate();
+        for (var leg : TripStructureUtils.getLegs(plan(scenario, 1))) {
+            Assert.assertTrue("outside".equals(leg.getMode()) || "shared".equals(
+                    ((NetworkRoute) leg.getRoute()).getVehicleId().toString()));
+        }
+        Assert.assertTrue(TripStructureUtils.getLegs(plan(scenario, 2)).stream().allMatch(l -> l.getMode().equals("walk")));
+        Assert.assertNull(home(scenario, 1).getAttributes().getAttribute("householdCarsUnresolved"));
+    }
+
+    @Test
     public void aProtectedTourOfAnIneligibleDriverIsUnresolvedToo() {
         var scenario = household(500);
         settings(scenario).setMaxUnresolvedShare(1);
@@ -680,6 +696,23 @@ public class HouseholdCoordinatorTest {
                     && failure.getMessage().contains("share 0.961538") && failure.getMessage().contains("maxUnresolvedShare 0.0")
                     && failure.getMessage().endsWith(": 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, ..."));
         }
+    }
+
+    @Test
+    public void theMessageCountsWhyHouseholdsStayUnresolved() {
+        var scenario = conflictingHouseholds(6);
+        for (int home : List.of(2, 3)) { // the return leaves from a place where the car is not
+            ((NetworkRoute) TripStructureUtils.getLegs(plan(scenario, 2 * home)).getLast().getRoute())
+                    .setStartLinkId(Id.createLinkId("other"));
+        }
+        plan(scenario, 8).getPerson().getAttributes().putAttribute("hasLicense", "no");
+        var failure = Assert.assertThrows(IllegalStateException.class, new HouseholdCoordinator(scenario, false,
+                () -> (person, denied, prices) -> home(person) == 6 ? day(person, denied, 10)
+                        : protectedDay(person, denied, prices), 2)::coordinate);
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("5 of 6")
+                && failure.getMessage().contains("a car is not where its driver needs it 2, a driver has no lawful day 1, "
+                        + "more cars needed at one time than there are 2")
+                && failure.getMessage().endsWith(": 1, 2, 3, 4, 5"));
     }
 
     @Test
