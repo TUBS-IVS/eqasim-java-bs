@@ -583,6 +583,30 @@ public class HouseholdVehicleQSimModuleTest {
   }
 
   @Test
+  public void aRoutingCarThatThePopulationHasPlacedIsUsedAsItIs() {
+    config.qsim().setVehicleBehavior(VehicleBehavior.teleport);
+    var coordinator = unsolvableHousehold();
+    Id<Vehicle> own = Id.createVehicleId("B:car");
+    var vehicles = scenario.getVehicles();
+    var type = vehicles.getVehicleTypes().get(Id.create("default_car", VehicleType.class));
+    vehicles.addVehicle(vehicles.getFactory().createVehicle(own, type));
+    Person person = scenario.getPopulation().getPersons().get(Id.createPersonId("B"));
+    VehicleUtils.insertVehicleIdsIntoAttributes(person, Map.of(TransportMode.car, own));
+    coordinator.coordinate();
+    run(true);
+    assertEquals(HOME, initiallyParked.get(own));
+    assertEquals(
+        List.of("A:routing", "B:car", "C:routing"),
+        eventsOfType(VehicleEntersTrafficEvent.class).stream()
+            .map(event -> event.getVehicleId().toString())
+            .distinct()
+            .sorted()
+            .toList());
+    assertEquals(6, eventsOfType(VehicleLeavesTrafficEvent.class).size());
+    assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
+  }
+
+  @Test
   public void theRunCreatesTheRoutingCarsOfTheStandalonePassAgain() throws IOException {
     config.qsim().setVehicleBehavior(VehicleBehavior.teleport);
     var coordinator = unsolvableHousehold();
@@ -717,6 +741,25 @@ public class HouseholdVehicleQSimModuleTest {
     assertTrue(homeEntries().stream().allMatch(event -> event.getVehicleId().equals(FIRST)));
     assertTrue(eventsNamed("householdVehicleUnresolved").isEmpty());
     assertTrue(eventsOfType(PersonStuckEvent.class).isEmpty());
+  }
+
+  @Test
+  public void severalNetworkThreadsHandTheCarsOverInTheSameOrder() {
+    config.qsim().setNumberOfThreads(4);
+    earlyThirdDriverWaitsForBothPredecessors();
+  }
+
+  @Test
+  public void severalNetworkThreadsKeepAStopWithoutDurationBeforeTheNextDriver() {
+    // The return ends at the activity home and the next drive of the same person starts in the same second.
+    config.qsim().setNumberOfThreads(4);
+    zeroDurationReturnStaysBeforeTheNextDriversSimultaneousPickup();
+  }
+
+  @Test
+  public void severalNetworkThreadsBringACarBackOverTheBorder() {
+    config.qsim().setNumberOfThreads(4);
+    assertComesBack();
   }
 
   @Test
