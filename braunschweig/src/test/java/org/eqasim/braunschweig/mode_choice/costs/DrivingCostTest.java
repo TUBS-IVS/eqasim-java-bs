@@ -99,6 +99,16 @@ public class DrivingCostTest {
 		return models.stream().map(model -> model.calculateCost_MU(person, trip, List.of(leg))).toList();
 	}
 
+	/** A general rate set by hand would be logged as set and never used (a price trial that seems to have no effect). */
+	@Test
+	public void aGeneralRateSetBesideTheModuleIsRefused() {
+		BraunschweigCostParameters changed = costParameters();
+		changed.carCost_EUR_km = 0.3;
+		String message = assertThrows(IllegalStateException.class, () -> new DrivingCost(config(true), changed)).getMessage();
+		assertTrue(message, message.contains("carCost_EUR_km") && message.contains("0.3"));
+		assertEquals(0.3, new DrivingCost(config(false), changed).perKm(person("p", 0.130)), TOLERANCE);
+	}
+
 	@Test
 	public void theOwnCarSetsTheDrivingCost() throws Exception {
 		for (double cost : costsOfTenKilometres(true, person("p", 0.130))) {

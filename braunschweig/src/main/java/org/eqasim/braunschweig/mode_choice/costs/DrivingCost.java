@@ -14,7 +14,8 @@ import com.google.inject.Inject;
  *
  * <p>There is no default: a missing or impossible value fails. In a run, {@link DrivingCostPopulationCheck} refuses it at
  * the controller start already. The standalone mode choice has no controller start, so there {@link #perKm} alone
- * refuses it, at the first car trip it prices for the person.
+ * refuses it, at the first car trip it prices for the person. With the module a {@code carCost_EUR_km} other than the
+ * default fails, too: it would be logged as set and never used.
  *
  * <p>Thread-safe: immutable, and the person is only read.
  */
@@ -32,6 +33,13 @@ public final class DrivingCost {
 	public DrivingCost(Config config, BraunschweigCostParameters costParameters) {
 		this.perCar = DrivingCostConfigGroup.active(config) != null;
 		this.costParameters = costParameters;
+		double default_EUR_km = BraunschweigCostParameters.buildDefault().carCost_EUR_km;
+		if (perCar && costParameters.carCost_EUR_km != default_EUR_km) {
+			throw new IllegalStateException("carCost_EUR_km is set to " + costParameters.carCost_EUR_km + ", but with "
+					+ DrivingCostConfigGroup.GROUP_NAME + " every car trip costs the value of its person and the general rate"
+					+ " is not used; leave it at " + default_EUR_km + " and change the prices in the pipeline"
+					+ " (driving_cost_energy_factor), or disable the module");
+		}
 	}
 
 	/** Cost per kilometre of a car trip of the person, EUR per km. */
