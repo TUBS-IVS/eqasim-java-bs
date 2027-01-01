@@ -19,21 +19,23 @@ public class BraunschweigCarCostModel extends AbstractCostModel {
 	private final TimeInterpretation timeInterpretation;
 	private final BraunschweigCostParameters costParameters;
 	private final BraunschweigPersonPredictor personPredictor;
+	private final DrivingCost drivingCost;
 
 	@Inject
 	public BraunschweigCarCostModel(BraunschweigCostParameters costParameters, BraunschweigPersonPredictor personPredictor,
-			TimeInterpretation timeInterpretation) {
+			TimeInterpretation timeInterpretation, DrivingCost drivingCost) {
 		super("car");
 
 		this.costParameters = costParameters;
 		this.personPredictor = personPredictor;
 		this.timeInterpretation = timeInterpretation;
+		this.drivingCost = drivingCost;
 	}
 
 	@Override
 	public double calculateCost_MU(Person person, DiscreteModeChoiceTrip trip, List<? extends PlanElement> elements) {
 		double parkingCost_EUR = calculateParkingCost_EUR(person, trip, elements);
-		return costParameters.carCost_EUR_km * getInVehicleDistance_km(elements) + parkingCost_EUR;
+		return drivingCost.perKm(person) * getInVehicleDistance_km(elements) + parkingCost_EUR;
 	}
 
 	private double calculateParkingCost_EUR(Person person, DiscreteModeChoiceTrip trip,

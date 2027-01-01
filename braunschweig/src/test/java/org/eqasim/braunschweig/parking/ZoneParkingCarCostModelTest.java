@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCost;
 import org.eqasim.braunschweig.mode_choice.parameters.BraunschweigCostParameters;
 import org.junit.Before;
 import org.junit.Test;
@@ -30,6 +31,7 @@ import org.matsim.api.core.v01.population.Plan;
 import org.matsim.api.core.v01.population.PlanElement;
 import org.matsim.api.core.v01.population.Route;
 import org.matsim.contribs.discrete_mode_choice.model.DiscreteModeChoiceTrip;
+import org.matsim.core.config.ConfigUtils;
 import org.matsim.core.config.groups.PlansConfigGroup.ActivityDurationInterpretation;
 import org.matsim.core.config.groups.PlansConfigGroup.TripDurationHandling;
 import org.matsim.core.population.PopulationUtils;
@@ -76,6 +78,11 @@ public class ZoneParkingCarCostModelTest {
 				TripDurationHandling.shiftActivityEndTimes);
 	}
 
+	/** The driving cost of a config without the braunschweigDrivingCosts module: the general rate for every car. */
+	private static DrivingCost generalRate(BraunschweigCostParameters costParameters) {
+		return new DrivingCost(ConfigUtils.createConfig(), costParameters);
+	}
+
 	/** The model of a config without minimumStayMinutes: no minimum parked duration, version 1 pricing. */
 	private static ZoneParkingCarCostModel model(TimeInterpretation timeInterpretation, ParkingOutcomeCounter counter)
 			throws Exception {
@@ -96,7 +103,7 @@ public class ZoneParkingCarCostModelTest {
 		if (minimumStayMinutes != null) {
 			parking.addParam("minimumStayMinutes", minimumStayMinutes);
 		}
-		return new ZoneParkingCarCostModel(costParameters, timeInterpretation, fixtureModel(0.0), counter, parking);
+		return new ZoneParkingCarCostModel(generalRate(costParameters), timeInterpretation, fixtureModel(0.0), counter, parking);
 	}
 
 	/**
@@ -737,7 +744,7 @@ public class ZoneParkingCarCostModelTest {
 		ParkingConfigGroup parking = new ParkingConfigGroup();
 		parking.setEnabled("true");
 		parking.setTariffsPath(TARIFFS_PATH);
-		return new ZoneParkingCarCostModel(costParameters, eqasimTimeInterpretation(), ParkingTariffs.parse(tree), counter,
+		return new ZoneParkingCarCostModel(generalRate(costParameters), eqasimTimeInterpretation(), ParkingTariffs.parse(tree), counter,
 				parking);
 	}
 
@@ -883,7 +890,7 @@ public class ZoneParkingCarCostModelTest {
 		if (costFactor != null) {
 			parking.setCostFactor(costFactor);
 		}
-		return new ZoneParkingCarCostModel(costParameters, eqasimTimeInterpretation(), fixtureModel(0.0), counter, parking);
+		return new ZoneParkingCarCostModel(generalRate(costParameters), eqasimTimeInterpretation(), fixtureModel(0.0), counter, parking);
 	}
 
 	/**
@@ -991,7 +998,7 @@ public class ZoneParkingCarCostModelTest {
 		ParkingConfigGroup parking = new ParkingConfigGroup();
 		parking.setEnabled("true");
 		parking.setTariffsPath(TARIFFS_PATH);
-		ZoneParkingCarCostModel withPrice = new ZoneParkingCarCostModel(costParameters, eqasimTimeInterpretation(),
+		ZoneParkingCarCostModel withPrice = new ZoneParkingCarCostModel(generalRate(costParameters), eqasimTimeInterpretation(),
 				ParkingTariffs.read(fixturePath()), priced, parking);
 		Activity shop = inZone(activityAt("shop", 39600.0, 580000.0, 5750000.0), "fx_bs_ib");
 		CarTrip carTrip = tripTo(shop, 34200, false);

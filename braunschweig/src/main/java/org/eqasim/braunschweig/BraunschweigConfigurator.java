@@ -7,6 +7,7 @@ import org.eqasim.braunschweig.household.HouseholdVehicleConfigGroup;
 import org.eqasim.braunschweig.household.HouseholdVehicleModule;
 import org.eqasim.braunschweig.household.HouseholdVehicleQSimModule;
 import org.eqasim.braunschweig.mode_choice.BraunschweigModeChoiceModule;
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCostConfigGroup;
 import org.eqasim.braunschweig.parking.ParkingConfigGroup;
 import org.eqasim.core.components.config.EqasimConfigGroup;
 import org.eqasim.core.simulation.EqasimConfigurator;
@@ -23,6 +24,8 @@ public class BraunschweigConfigurator extends EqasimConfigurator {
 
 		registerConfigGroup(new VrbFareConfigGroup(), true);
 		registerConfigGroup(new ParkingConfigGroup(), true);
+		// Read by BraunschweigModeChoiceModule and both car cost models; it switches no eqasim name.
+		registerConfigGroup(new DrivingCostConfigGroup(), true);
 		registerConfigGroup(new HouseholdVehicleConfigGroup(), true);
 		registerModule(new HouseholdVehicleModule(), HouseholdVehicleConfigGroup.NAME);
 		registerQSimModule(new HouseholdVehicleQSimModule(), HouseholdVehicleConfigGroup.NAME);

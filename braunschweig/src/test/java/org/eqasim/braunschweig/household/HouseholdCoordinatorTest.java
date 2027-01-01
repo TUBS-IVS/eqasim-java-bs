@@ -17,6 +17,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCostConfigGroup;
 import org.junit.Assert;
 import org.junit.Test;
 import org.matsim.api.core.v01.Id;
@@ -798,6 +799,49 @@ public class HouseholdCoordinatorTest {
             results.add(List.of(marked, cars, modesAndVehicles(scenario)));
         }
         Assert.assertEquals(1, results.size());
+    }
+
+    /**
+     * The day choice prices the own car of a person, the allocation hands out any household car. The line of a pass counts
+     * the car trips whose car costs more than 0.01 EUR/km more or less than the person's own.
+     */
+    @Test
+    public void theLineCountsTheCarTripsPricedWithAnotherCarsCostWhateverTheThreads() {
+        var ends = new HashSet<String>();
+        for (int threads : List.of(1, 8)) {
+            var scenario = scenario();
+            var drivingCosts = new DrivingCostConfigGroup();
+            drivingCosts.setEnabled("true");
+            scenario.getConfig().addModule(drivingCosts);
+            for (int home = 1; home <= 20; home++) {
+                addHousehold(scenario, home, "car of " + home, 500);
+            }
+            addHousehold(scenario, 21, "car of 21", 200); // unresolved, its members drive routing cars
+            settings(scenario).setMaxUnresolvedShare(0.5);
+            for (Person person : scenario.getPopulation().getPersons().values()) {
+                person.getAttributes().putAttribute("drivingCostPerKm", number(person) % 2 == 1 ? 0.13 : 0.20);
+            }
+            scenario.getVehicles().getVehicles().values().forEach(
+                    car -> car.getAttributes().putAttribute("driving_cost_eur_per_km", 0.135));
+            var lines = new ArrayList<String>();
+            logTo(lines, new HouseholdCoordinator(scenario, false, () -> (person, denied, prices) -> home(person) == 21
+                    ? protectedDay(person, denied, prices) : day(person, denied, 10), threads)::coordinate);
+            ends.add(lines.getFirst().substring(lines.getFirst().indexOf("driverHouseholds=")));
+        }
+        Assert.assertEquals(Set.of("driverHouseholds=21, householdCarTrips=80, otherCostCarTrips=40, otherCostPercent=50.00"),
+                ends);
+    }
+
+    @Test
+    public void aHouseholdCarWithoutADrivingCostIsRefused() {
+        var scenario = household(500);
+        var drivingCosts = new DrivingCostConfigGroup();
+        drivingCosts.setEnabled("true");
+        scenario.getConfig().addModule(drivingCosts);
+        var failure = Assert.assertThrows(IllegalStateException.class,
+                new HouseholdCoordinator(scenario, false, HouseholdCoordinatorTest::protectedDay)::coordinate);
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("driving_cost_eur_per_km")
+                && failure.getMessage().contains("shared"));
     }
 
     @Test
