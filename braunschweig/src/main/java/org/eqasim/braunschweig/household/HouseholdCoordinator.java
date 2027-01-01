@@ -24,6 +24,8 @@ import java.util.stream.Stream;
 import org.apache.logging.log4j.LogManager;
 import org.eqasim.braunschweig.household.HouseholdSchedule.Car;
 import org.eqasim.braunschweig.household.HouseholdSchedule.Day;
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCost;
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCostConfigGroup;
 import org.eqasim.braunschweig.parking.ZoneParkingCarCostModel;
 import org.eqasim.core.standalone_mode_choice.StandaloneModeChoicePerformer;
 import org.matsim.api.core.v01.Id;
@@ -67,6 +69,12 @@ import com.google.inject.Provider;
  * resident households with a driver. These are the households in which, in this pass, a member has a car leg or may get
  * one by a choice under the tariff of a household car.
  *
+ * <p>With the module braunschweigDrivingCosts every household car must carry {@value #CAR_COST}, and the line of a pass
+ * counts the car trips on household cars ({@code householdCarTrips}) and among them those whose car costs more than
+ * {@value #COST_TOLERANCE_EUR_KM} EUR per km more or less than the person's {@code drivingCostPerKm}, with which the day
+ * choice priced them ({@code otherCostCarTrips}). Trips on routing cars are in neither number. The count only reports: it
+ * changes no allocation.
+ *
  * <p>The standalone pass writes neither vehicles nor households. That needs no hand-over: the pass before iteration 0 of
  * the run coordinates again and creates the routing cars it needs.
  */
@@ -77,6 +85,9 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
     /** Type of the cars that belong to no household and only make a person's car trips routable. */
     static final String ROUTING_CAR_TYPE = "default_car";
     private static final int NAMED_HOUSEHOLDS = 20;
+    /** Vehicle attribute (java.lang.Double): cost per kilometre of the car, EUR per km. */
+    private static final String CAR_COST = "driving_cost_eur_per_km";
+    private static final double COST_TOLERANCE_EUR_KM = 0.01;
 
     @FunctionalInterface
     interface Evaluate {
@@ -108,6 +119,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
     private final HouseholdSchedule schedule;
     private final TimeInterpretation interpretation;
     private final boolean evPricing;
+    private final boolean drivingCosts;
     private final Supplier<Evaluate> evaluators;
     private final int threads;
     /** The checked households, kept for the whole run. Empty before the first pass. */
@@ -140,6 +152,7 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         this.evaluators = evaluators;
         this.threads = threads;
         var config = scenario.getConfig();
+        drivingCosts = DrivingCostConfigGroup.active(config) != null;
         interpretation = TimeInterpretation.create(config);
         schedule = new HouseholdSchedule(interpretation, config.qsim().getTimeStepSize(),
                 config.global().getRandomSeed());
@@ -212,10 +225,35 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 households.size(), workers.stream().mapToInt(w -> w.repairs).sum(),
                 workers.stream().mapToInt(w -> w.evaluations).sum(), workers.stream().mapToInt(w -> w.choices).sum(),
                 workers.stream().mapToLong(w -> w.evaluationNanos).sum() / 1e9, (System.nanoTime() - start) / 1e9, threads,
-                unresolved.size(), driverHouseholds));
+                unresolved.size(), driverHouseholds) + (drivingCosts ? otherCostCounts(workers) : ""));
         if (!unresolved.isEmpty()) {
             checkLimit(unresolved, causes.values(), driverHouseholds);
             unresolved.forEach(this::useRoutingCars);
+        }
+    }
+
+    private static String otherCostCounts(List<Worker> workers) {
+        long trips = workers.stream().mapToLong(w -> w.householdCarTrips).sum();
+        long other = workers.stream().mapToLong(w -> w.otherCostCarTrips).sum();
+        return String.format(Locale.ROOT, ", householdCarTrips=%d, otherCostCarTrips=%d, otherCostPercent=%.2f", trips,
+                other, trips == 0 ? 0.0 : 100.0 * other / trips);
+    }
+
+    /** Adds the car trips of a solved household whose car is one of its own to the counters of the worker. */
+    private void countOtherCosts(Residents household, Worker worker) {
+        var vehicles = scenario.getVehicles().getVehicles();
+        for (var person : household.members()) {
+            for (var route : carRoutes(person)) {
+                var id = route.getVehicleId();
+                if (household.cars().stream().noneMatch(car -> car.id().equals(id))) {
+                    continue;
+                }
+                worker.householdCarTrips++;
+                double carCost = (Double) vehicles.get(id).getAttributes().getAttribute(CAR_COST); // checked with the stock
+                if (Math.abs(carCost - DrivingCost.ofPerson(person)) > COST_TOLERANCE_EUR_KM + 1e-12) {
+                    worker.otherCostCarTrips++;
+                }
+            }
         }
     }
 
@@ -307,6 +345,10 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                 Object drive = vehicle.getAttributes().getAttribute("powertrain");
                 if (evPricing && !(drive instanceof String)) {
                     throw new IllegalStateException("Missing powertrain for household vehicle " + id);
+                }
+                if (drivingCosts) {
+                    DrivingCost.require(vehicle.getAttributes().getAttribute(CAR_COST),
+                            "household vehicle " + id + ": " + CAR_COST);
                 }
                 cars.add(new Car(id, evPricing && ("bev".equals(drive) || "phev".equals(drive))));
             }
@@ -443,6 +485,8 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
         int choices;
         int evaluations;
         long evaluationNanos;
+        long householdCarTrips;
+        long otherCostCarTrips;
 
         Worker(int number, Queue queue) {
             this.number = number;
@@ -458,6 +502,8 @@ public final class HouseholdCoordinator implements BeforeMobsimListener, Standal
                             () -> coordinate(household, queue.times, queue.initialChoice, this));
                     if (cause != null) {
                         unresolved.put(index, cause);
+                    } else if (drivingCosts) {
+                        countOtherCosts(household, this);
                     }
                 } catch (Throwable e) { // kept for the calling thread, errors included
                     queue.fail(index, e);

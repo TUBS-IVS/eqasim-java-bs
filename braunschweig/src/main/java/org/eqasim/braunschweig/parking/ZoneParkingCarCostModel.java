@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Locale;
 
 import org.eqasim.braunschweig.household.HouseholdDayChoice;
-import org.eqasim.braunschweig.mode_choice.parameters.BraunschweigCostParameters;
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCost;
 import org.eqasim.core.simulation.mode_choice.cost.AbstractCostModel;
 import org.matsim.api.core.v01.Coord;
 import org.matsim.api.core.v01.TransportMode;
@@ -23,7 +23,8 @@ import com.google.inject.Inject;
 /**
  * Car cost model of the zone-based parking costs (design "parking cost zones", sections 3.2, 3.3 and 5.2; eqasim-bs
  * issue #436), bound under BraunschweigModeChoiceModule.ZONE_PARKING_CAR_COST_MODEL_NAME when the braunschweigParking
- * module is enabled. The cost of one car trip in euros is the driving cost {@code carCost_EUR_km} times the in-vehicle
+ * module is enabled. The cost of one car trip in euros is the driving cost per kilometre ({@link DrivingCost#perKm}: the
+ * general rate {@code carCost_EUR_km}, or with braunschweigDrivingCosts the one of the person's car) times the in-vehicle
  * car distance plus the parking cost of the stay at the trip's destination, priced by {@link ParkingCostCalculator} in
  * euro cents from the tariff of the destination's zone. Nothing else changes: the car utility estimator applies its
  * income- and distance-elastic monetary coefficient to the returned euros, and car passengers do not use this model
@@ -120,7 +121,7 @@ public final class ZoneParkingCarCostModel extends AbstractCostModel {
 			null, false, 0.0, 0.0, 0.0, 0, false);
 	private static final double CENTS_PER_EURO = 100.0;
 
-	private final BraunschweigCostParameters costParameters;
+	private final DrivingCost drivingCost;
 	private final TimeInterpretation timeInterpretation;
 	private final ParkingTariffs tariffs;
 	private final ParkingOutcomeCounter counter;
@@ -147,10 +148,10 @@ public final class ZoneParkingCarCostModel extends AbstractCostModel {
 	}
 
 	@Inject
-	public ZoneParkingCarCostModel(BraunschweigCostParameters costParameters, TimeInterpretation timeInterpretation,
+	public ZoneParkingCarCostModel(DrivingCost drivingCost, TimeInterpretation timeInterpretation,
 			ParkingTariffs tariffs, ParkingOutcomeCounter counter, ParkingConfigGroup parking) {
 		super(TransportMode.car);
-		this.costParameters = costParameters;
+		this.drivingCost = drivingCost;
 		this.timeInterpretation = timeInterpretation;
 		this.tariffs = tariffs;
 		this.counter = counter;
@@ -168,7 +169,7 @@ public final class ZoneParkingCarCostModel extends AbstractCostModel {
 	 */
 	@Override
 	public double calculateCost_MU(Person person, DiscreteModeChoiceTrip trip, List<? extends PlanElement> elements) {
-		double drivingCost_EUR = costParameters.carCost_EUR_km * getInVehicleDistance_km(elements);
+		double drivingCost_EUR = drivingCost.perKm(person) * getInVehicleDistance_km(elements);
 		ParkingPrice parking = parkingCost(person, trip, elements);
 		if (!HouseholdDayChoice.isEvaluating()) {
 			counter.record(new ParkingOutcomeCounter.PricedStay(parking.result().outcome(), parking.zoneId(),

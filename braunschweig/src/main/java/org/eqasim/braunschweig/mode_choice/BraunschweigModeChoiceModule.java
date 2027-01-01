@@ -28,6 +28,9 @@ import org.eqasim.braunschweig.mode_choice.constraints.LeisureTripRuleSummaryLis
 import org.eqasim.braunschweig.mode_choice.constraints.StrollTripConstraint;
 import org.eqasim.braunschweig.mode_choice.costs.BraunschweigCarCostModel;
 import org.eqasim.braunschweig.mode_choice.costs.BraunschweigPtCostModel;
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCost;
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCostConfigGroup;
+import org.eqasim.braunschweig.mode_choice.costs.DrivingCostPopulationCheck;
 import org.eqasim.braunschweig.mode_choice.parameters.BraunschweigCostParameters;
 import org.eqasim.braunschweig.mode_choice.parameters.BraunschweigModeParameters;
 import org.eqasim.braunschweig.mode_choice.utilities.estimators.BraunschweigBicycleUtilityEstimator;
@@ -43,12 +46,15 @@ import org.eqasim.braunschweig.parking.ParkingConfigGroup;
 import org.eqasim.braunschweig.parking.ParkingModule;
 import org.eqasim.braunschweig.parking.ParkingSearchTime;
 import org.eqasim.braunschweig.parking.ZoneParkingCarCostModel;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.matsim.contribs.discrete_mode_choice.components.tour_finder.ActivityTourFinder;
 import org.matsim.contribs.discrete_mode_choice.components.utils.home_finder.HomeFinder;
 import org.matsim.contribs.discrete_mode_choice.modules.config.ActivityTourFinderConfigGroup;
 import org.matsim.contribs.discrete_mode_choice.modules.config.DiscreteModeChoiceConfigGroup;
 import org.matsim.core.config.CommandLine;
 import org.matsim.core.config.CommandLine.ConfigurationException;
+import org.matsim.core.config.Config;
 
 import ch.sbb.matsim.routing.pt.raptor.DefaultRaptorStopFinder;
 import ch.sbb.matsim.routing.pt.raptor.RaptorInVehicleCostCalculator;
@@ -57,6 +63,8 @@ import com.google.inject.Provides;
 import com.google.inject.Singleton;
 
 public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
+	private static final Logger LOG = LogManager.getLogger(BraunschweigModeChoiceModule.class);
+
 	private final CommandLine commandLine;
 
 	public static final String MODE_AVAILABILITY_NAME = "BraunschweigModeAvailability";
@@ -161,6 +169,12 @@ public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
 			bind(ParkingSearchTime.class).toInstance(ParkingSearchTime.none());
 		}
 
+		// Both car cost models take DrivingCost in either case; only the check of the persons' costs is optional.
+		bind(DrivingCost.class).in(Singleton.class);
+		if (DrivingCostConfigGroup.active(getConfig()) != null) {
+			addControlerListenerBinding().to(DrivingCostPopulationCheck.class);
+		}
+
 		bind(ModeParameters.class).to(BraunschweigModeParameters.class);
 
 		bindTourFinder(ISOLATED_OUTSIDE_TOUR_FINDER_NAME).to(ActivityTourFinderWithExcludedActivities.class);
@@ -183,9 +197,13 @@ public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
 		bind(HouseholdDayChoice.class); // Unscoped, like the underlying DMC model.
 	}
 
+	/**
+	 * The mode parameters of the run: the defaults, the parameter file, the command line and then, with an enabled
+	 * braunschweigDrivingCosts module, its {@code carConstantShift_u} added to {@code car.alpha_u}.
+	 */
 	@Provides
 	@Singleton
-	public BraunschweigModeParameters provideModeChoiceParameters(EqasimConfigGroup config)
+	public BraunschweigModeParameters provideModeChoiceParameters(EqasimConfigGroup config, Config matsimConfig)
 			throws IOException, ConfigurationException {
 		BraunschweigModeParameters parameters = BraunschweigModeParameters.buildDefault();
 
@@ -194,6 +212,14 @@ public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
 		}
 
 		ParameterDefinition.applyCommandLine("mode-choice-parameter", commandLine, parameters);
+
+		DrivingCostConfigGroup drivingCosts = DrivingCostConfigGroup.active(matsimConfig);
+		if (drivingCosts != null) {
+			double before_u = parameters.car.alpha_u;
+			parameters.car.alpha_u += drivingCosts.getCarConstantShift_u();
+			LOG.info("[driving cost] car.alpha_u {} -> {} ({}.carConstantShift_u {})", before_u, parameters.car.alpha_u,
+					DrivingCostConfigGroup.GROUP_NAME, drivingCosts.getCarConstantShift_u());
+		}
 		return parameters;
 	}
 
