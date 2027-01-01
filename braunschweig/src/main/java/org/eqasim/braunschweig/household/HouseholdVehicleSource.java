@@ -4,6 +4,7 @@ import com.google.inject.Inject;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Function;
 import org.apache.logging.log4j.LogManager;
 import org.eqasim.braunschweig.household.HouseholdVehicleChain.Request;
 import org.matsim.api.core.v01.Id;
@@ -16,14 +17,14 @@ import org.matsim.core.mobsim.qsim.components.QSimComponentsConfig;
 import org.matsim.core.mobsim.qsim.qnetsimengine.QLinkI;
 import org.matsim.core.mobsim.qsim.qnetsimengine.QVehicle;
 import org.matsim.core.mobsim.qsim.qnetsimengine.QVehicleFactory;
-import org.matsim.core.mobsim.qsim.qnetsimengine.vehicle_handler.VehicleHandler;
 import org.matsim.vehicles.Vehicle;
 
-/** Completes population placement and observes the actual handover on the QLink. */
-final class HouseholdVehicleSource
-    implements AgentSource, VehicleHandler, MobsimBeforeCleanupListener {
+/** Completes population placement and keeps the cars of the iteration and the drivers waiting for one. */
+final class HouseholdVehicleSource implements AgentSource, MobsimBeforeCleanupListener {
   final Map<Id<Vehicle>, HouseholdVehicleChain> cars;
-  final Queue<Request> eligible = new ConcurrentLinkedQueue<>();
+  private final Map<Vehicle, Id<Link>> routingCars;
+  /** The next drivers of cars that are not at the pickup yet. */
+  final Queue<Request> waitingForCar = new ConcurrentLinkedQueue<>();
   private final QSim qsim;
   private final QVehicleFactory factory;
   private boolean placed;
@@ -34,33 +35,25 @@ final class HouseholdVehicleSource
     this.qsim = qsim;
     this.factory = factory;
     // Components are built before any AgentSource runs. Population placement reads initialLinkId.
-    cars = HouseholdVehicleChain.prepare(qsim.getScenario());
+    var prepared = HouseholdVehicleChain.prepare(qsim.getScenario());
+    cars = prepared.household();
+    routingCars = prepared.routing();
   }
 
   @Override
   public void insertAgentsIntoMobsim() {
-    var registered = qsim.getVehicles();
     int supplemented = 0;
     for (HouseholdVehicleChain car : cars.values()) {
-      Id<Vehicle> id = car.vehicle.getId();
-      Id<Link> start = car.first().from();
-      QLinkI link = link(start);
-      if (!registered.containsKey(id)) {
-        if (link.getParkedVehicle(id) != null) {
-          throw car.failure("Unregistered vehicle already parked at " + start);
-        }
-        QVehicle vehicle = factory.createQVehicle(car.vehicle);
-        vehicle.setCurrentLinkId(start);
-        qsim.addParkedVehicle(vehicle, start);
+      if (park(car.vehicle, car.first().from(), car::failure)) {
         supplemented++;
       }
-      var vehicle = registered.get(id);
-      if (vehicle == null
-          || vehicle.getVehicle() != car.vehicle
-          || !start.equals(vehicle.getCurrentLinkId())
-          || link.getParkedVehicle(id) != vehicle) {
-        throw car.failure("Vehicle not physically parked at " + start);
-      }
+    }
+    // Population placement skips a car that is not the one in the person's vehicle map.
+    for (var car : routingCars.entrySet()) {
+      park(
+          car.getKey(),
+          car.getValue(),
+          reason -> new IllegalStateException(reason + ", routing car " + car.getKey().getId()));
     }
     placed = true;
     LogManager.getLogger(HouseholdVehicleSource.class)
@@ -68,6 +61,40 @@ final class HouseholdVehicleSource
             "Used household cars: {} already parked, {} supplemental",
             cars.size() - supplemented,
             supplemented);
+    LogManager.getLogger(HouseholdVehicleSource.class)
+        .info(
+            "Household cars coming back into the area with their driver: {} drives of {} cars",
+            cars.values().stream().mapToLong(HouseholdVehicleChain::entries).sum(),
+            cars.values().stream().filter(car -> car.entries() > 0).count());
+    if (!routingCars.isEmpty()) {
+      LogManager.getLogger(HouseholdVehicleSource.class)
+          .info("Routing cars of unresolved households: {}", routingCars.size());
+    }
+  }
+
+  /** Returns whether the population had not placed the car yet. */
+  private boolean park(
+      Vehicle car, Id<Link> start, Function<String, IllegalStateException> failure) {
+    var registered = qsim.getVehicles();
+    Id<Vehicle> id = car.getId();
+    QLinkI link = link(start);
+    boolean missing = !registered.containsKey(id);
+    if (missing) {
+      if (link.getParkedVehicle(id) != null) {
+        throw failure.apply("Unregistered vehicle already parked at " + start);
+      }
+      QVehicle vehicle = factory.createQVehicle(car);
+      vehicle.setCurrentLinkId(start);
+      qsim.addParkedVehicle(vehicle, start);
+    }
+    var vehicle = registered.get(id);
+    if (vehicle == null
+        || vehicle.getVehicle() != car
+        || !start.equals(vehicle.getCurrentLinkId())
+        || link.getParkedVehicle(id) != vehicle) {
+      throw failure.apply("Vehicle not physically parked at " + start);
+    }
+    return missing;
   }
 
   QLinkI link(Id<Link> id) {
@@ -77,35 +104,21 @@ final class HouseholdVehicleSource
     return link;
   }
 
-  @Override
-  public void handleVehicleDeparture(QVehicle vehicle, Link link) {
-    HouseholdVehicleChain car = cars.get(vehicle.getId());
-    if (car != null) {
-      Request request = car.depart(vehicle.getDriver(), link.getId(), eligible);
-      // QLink has handed the car to the driver. Traffic entry may still be delayed by capacity.
-      qsim.getEventsManager()
-          .processEvent(request.ready(qsim.getSimTimer().getTimeOfDay(), vehicle.getId()));
+  /** Takes a car that has left the area with its driver from the link on which it did so. */
+  QVehicle takeFromExit(HouseholdVehicleChain car) {
+    var vehicle = qsim.getVehicles().get(car.vehicle.getId());
+    QVehicle parked = link(vehicle.getCurrentLinkId()).removeParkedVehicle(vehicle.getId());
+    if (parked != vehicle) {
+      throw car.failure("Not parked on " + vehicle.getCurrentLinkId() + " while outside");
     }
+    return parked;
   }
-
-  @Override
-  public VehicleArrival handleVehicleArrival(QVehicle vehicle, Link link) {
-    HouseholdVehicleChain car = cars.get(vehicle.getId());
-    if (car != null) {
-      car.checkArrival(vehicle.getDriver(), link.getId());
-    }
-    // The parking handler decides when parking finishes.
-    return null;
-  }
-
-  @Override
-  public void handleInitialVehicleArrival(QVehicle vehicle, Link link) {}
 
   @Override
   public void notifyMobsimBeforeCleanup(MobsimBeforeCleanupEvent event) {
     if (placed) {
       for (HouseholdVehicleChain car : cars.values()) {
-        car.finish(qsim, eligible);
+        car.finish(qsim);
       }
     }
   }

@@ -68,6 +68,18 @@ public class BorderTourVehicleConstraintTest {
 		}
 	}
 
+	/** The mode choice does not even build the chains that the named rule rejects. */
+	@Test
+	public void namesTheStockRuleOutsideBorderToursOnly() {
+		List<DiscreteModeChoiceTrip> trips = plan("HWSHAOH", "car", "car", "car", "car", "car", "car");
+		BorderTourVehicleConstraint constraint = (BorderTourVehicleConstraint) createConstraint(trips);
+
+		VehicleTourConstraint rule = constraint.vehicleRule(trips.subList(0, 3)).orElseThrow();
+		assertEquals(HOME_ID, rule.getVehicleLocationId());
+		assertEquals(RESTRICTED_MODES, List.copyOf(rule.getRestrictedModes()));
+		assertTrue(constraint.vehicleRule(trips.subList(3, 4)).isEmpty());
+	}
+
 	@Test
 	public void borderTour_keepsVehicleLegsAndAddsNone() {
 		List<DiscreteModeChoiceTrip> trips = plan("HABOH", "car", "walk", "pt", "pt");

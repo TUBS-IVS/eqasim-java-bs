@@ -3,9 +3,11 @@ package org.eqasim.braunschweig.household;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.ForkJoinPool;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
 import org.matsim.api.core.v01.TransportMode;
@@ -26,6 +28,10 @@ import org.matsim.vehicles.VehicleUtils;
 
 /** One iteration's ordered physical movements of one household car. */
 final class HouseholdVehicleChain {
+  /**
+   * One drive. With {@code entersAgain}, the car was outside the area with its driver and starts
+   * where the driver came in, see {@link CarLocation}.
+   */
   record Use(
       Id<Person> person,
       int carLeg,
@@ -33,7 +39,8 @@ final class HouseholdVehicleChain {
       double planned,
       Id<Link> from,
       Id<Link> to,
-      boolean endsAtHome) {
+      boolean endsAtHome,
+      boolean entersAgain) {
     GenericEvent event(String type, double now, Id<Vehicle> vehicleId) {
       GenericEvent event = new GenericEvent(type, now);
       var attributes = event.getAttributes();
@@ -55,6 +62,13 @@ final class HouseholdVehicleChain {
     }
   }
 
+  /**
+   * The cars of one iteration: the ordered household cars, and the routing cars of the unresolved
+   * households with the link of their first drive.
+   */
+  record Cars(
+      Map<Id<Vehicle>, HouseholdVehicleChain> household, Map<Vehicle, Id<Link>> routing) {}
+
   final Vehicle vehicle;
   private final Id<Household> householdId;
   private final List<Use> uses = new ArrayList<>();
@@ -67,20 +81,50 @@ final class HouseholdVehicleChain {
     this.householdId = householdId;
   }
 
-  static Map<Id<Vehicle>, HouseholdVehicleChain> prepare(Scenario scenario) {
+  /**
+   * Reads the households on all threads, because the cars of one household serve nobody else. The
+   * cars are put together in the order of the file, whatever the number of threads.
+   */
+  static Cars prepare(Scenario scenario) {
+    var households =
+        scenario.getHouseholds().getHouseholds().values().stream()
+            .filter(household -> !household.getVehicleIds().isEmpty() || unresolved(household))
+            .toList();
+    List<Cars> parts;
+    try (var pool = new ForkJoinPool(scenario.getConfig().global().getNumberOfThreads())) {
+      parts =
+          pool.submit(
+                  () ->
+                      households.parallelStream()
+                          .map(household -> prepare(scenario, household))
+                          .toList())
+              .join();
+    }
     var cars = new HashMap<Id<Vehicle>, HouseholdVehicleChain>();
-    for (Household household : scenario.getHouseholds().getHouseholds().values()) {
-      if (household.getVehicleIds().isEmpty()) {
-        continue;
+    var routing = new LinkedHashMap<Vehicle, Id<Link>>();
+    for (Cars part : parts) {
+      part.household()
+          .forEach(
+              (id, chain) -> {
+                var other = cars.putIfAbsent(id, chain);
+                if (other != null) {
+                  throw other.failure("Also used by household " + chain.householdId);
+                }
+              });
+      part.routing().forEach(routing::putIfAbsent);
+    }
+    return new Cars(cars, routing);
+  }
+
+  private static Cars prepare(Scenario scenario, Household household) {
+    var cars = new LinkedHashMap<Id<Vehicle>, HouseholdVehicleChain>();
+    var routing = new LinkedHashMap<Vehicle, Id<Link>>();
+    for (Id<Person> member : household.getMemberIds()) {
+      Person person = scenario.getPopulation().getPersons().get(member);
+      if (person == null || person.getSelectedPlan() == null) {
+        throw new IllegalStateException("Missing household driver or selected plan for " + member);
       }
-      for (Id<Person> member : household.getMemberIds()) {
-        Person person = scenario.getPopulation().getPersons().get(member);
-        if (person == null || person.getSelectedPlan() == null) {
-          throw new IllegalStateException(
-              "Missing household driver or selected plan for " + member);
-        }
-        addPlan(cars, scenario, household, person);
-      }
+      addPlan(cars, routing, scenario, household, person);
     }
     var links = scenario.getNetwork().getLinks();
     // Keep an absence together, even when its final same-link leg and the next
@@ -95,28 +139,38 @@ final class HouseholdVehicleChain {
       for (Use use : chain.uses) {
         if (use.from() == null
             || use.to() == null
-            || !use.from().equals(location)
+            || (!use.entersAgain() && !use.from().equals(location))
             || !links.containsKey(use.from())
             || !links.containsKey(use.to())) {
           throw chain.failure("Discontinuous car route at " + use);
         }
         location = use.to();
       }
-    }
-    for (HouseholdVehicleChain chain : cars.values()) {
       VehicleUtils.setInitialLinkId(chain.vehicle, chain.first().from());
     }
-    return cars;
+    routing.forEach(VehicleUtils::setInitialLinkId);
+    return new Cars(cars, routing);
   }
 
+  private static boolean unresolved(Household household) {
+    return Boolean.TRUE.equals(
+        household.getAttributes().getAttribute(HouseholdCoordinator.UNRESOLVED));
+  }
+
+  /**
+   * Orders the household cars of a plan. A routing car is driven by its person only and left to the
+   * ordinary departure handler, but only an unresolved household may use one.
+   */
   private static void addPlan(
       Map<Id<Vehicle>, HouseholdVehicleChain> cars,
+      Map<Vehicle, Id<Link>> routing,
       Scenario scenario,
       Household household,
       Person person) {
     int carLeg = 0;
     double reservationStart = Double.NaN;
     boolean visitedHome = false;
+    var location = new CarLocation();
     for (var trip : TripStructureUtils.getTrips(person.getSelectedPlan())) {
       visitedHome |= "home".equals(trip.getOriginActivity().getType());
       boolean endsAtHome = "home".equals(trip.getDestinationActivity().getType());
@@ -124,6 +178,14 @@ final class HouseholdVehicleChain {
       for (Leg leg : trip.getLegsOnly()) {
         if (!TransportMode.car.equals(leg.getMode())) {
           continue;
+        }
+        if (unresolved(household) && leg.getRoute() instanceof NetworkRoute route) {
+          Vehicle car = scenario.getVehicles().getVehicles().get(route.getVehicleId());
+          if (HouseholdCoordinator.isRoutingCar(car)) {
+            routing.putIfAbsent(car, route.getStartLinkId());
+            carLeg++;
+            continue;
+          }
         }
         double planned = leg.getDepartureTime().orElse(Double.NaN);
         if (!(leg.getRoute() instanceof NetworkRoute route)
@@ -147,8 +209,6 @@ final class HouseholdVehicleChain {
           }
           chain = new HouseholdVehicleChain(vehicle, household.getId());
           cars.put(id, chain);
-        } else if (!chain.householdId.equals(household.getId())) {
-          throw chain.failure("Also used by household " + household.getId());
         }
         chain.uses.add(
             new Use(
@@ -158,11 +218,15 @@ final class HouseholdVehicleChain {
                 planned,
                 route.getStartLinkId(),
                 route.getEndLinkId(),
-                endsAtHome));
+                endsAtHome,
+                location.entersAgain(trip)));
+        location.park(trip, route.getEndLinkId());
       }
       if (drove && endsAtHome) {
         reservationStart = Double.NaN;
+        location = new CarLocation();
       }
+      location.pass(trip);
     }
   }
 
@@ -170,8 +234,18 @@ final class HouseholdVehicleChain {
     return uses.getFirst();
   }
 
-  // QSim can request a departure and release a waiting driver on different worker threads.
-  synchronized boolean request(MobsimDriverAgent driver, Id<Link> link, double now) {
+  /** How often the car comes back into the area with its driver. */
+  long entries() {
+    return uses.stream().filter(Use::entersAgain).count();
+  }
+
+  /**
+   * Asks for the car. QSim can request a departure and release a waiting driver on different worker
+   * threads.
+   *
+   * @return the request if it is the driver's turn, otherwise null
+   */
+  synchronized Request request(MobsimDriverAgent driver, Id<Link> link, double now) {
     for (int i = next; i < uses.size(); i++) {
       Use use = uses.get(i);
       if (!use.person().equals(driver.getId())) {
@@ -186,7 +260,7 @@ final class HouseholdVehicleChain {
           throw failure("Duplicate request by " + driver.getId());
         }
         waiting = request;
-        return true;
+        return request;
       }
       if (held.isEmpty()) {
         held = new HashMap<>();
@@ -194,37 +268,28 @@ final class HouseholdVehicleChain {
       if (held.putIfAbsent(use, request) != null) {
         throw failure("Duplicate request by " + driver.getId());
       }
-      return false;
+      return null;
     }
     throw failure("Unscheduled request by " + driver.getId());
   }
 
-  synchronized Request depart(MobsimDriverAgent driver, Id<Link> link, Queue<Request> eligible) {
-    if (waiting == null || waiting.driver() != driver || !waiting.use().from().equals(link)) {
-      throw failure("Unauthorized departure by " + driver.getId() + " at " + link);
+  /** The driver gets the car. If the next one has already asked for it, that request joins the waiting ones. */
+  synchronized void depart(Request request, Queue<Request> waitingForCar) {
+    if (waiting != request) {
+      throw failure("Unauthorized departure by " + request.driver().getId());
     }
-    Request ready = waiting;
     waiting = null;
     next++;
     if (!held.isEmpty() && next < uses.size()) {
       waiting = held.remove(uses.get(next));
       if (waiting != null) {
-        eligible.add(waiting);
+        waitingForCar.add(waiting);
       }
-    }
-    return ready;
-  }
-
-  synchronized void checkArrival(MobsimDriverAgent driver, Id<Link> link) {
-    if (next == 0
-        || !uses.get(next - 1).person().equals(driver.getId())
-        || !uses.get(next - 1).to().equals(link)) {
-      throw failure("Unexpected arrival by " + driver.getId() + " at " + link);
     }
   }
 
   /** Called after the last network step, before QSim clears queues and parked vehicles. */
-  void finish(QSim qsim, Queue<Request> eligible) {
+  void finish(QSim qsim) {
     double now = qsim.getSimTimer().getTimeOfDay();
     if (next > 0) {
       checkLastMovement(qsim, now, uses.get(next - 1));
@@ -237,22 +302,19 @@ final class HouseholdVehicleChain {
       if (request == null) {
         event.getAttributes().put("reason", use.planned() > now ? "afterHorizon" : "notRequested");
       } else {
-        boolean outsideQLink = request != waiting || eligible.contains(request);
-        event.getAttributes().put("reason", outsideQLink ? "waitingForOrder" : "waitingForVehicle");
+        event.getAttributes().put("reason", i == next ? "waitingForVehicle" : "waitingForOrder");
         event.getAttributes().put("requestTime", Double.toString(request.time()));
-        // The normal network cleanup only accounts for drivers already in a QLink queue.
-        if (outsideQLink) {
-          qsim.getEventsManager()
-              .processEvent(
-                  new PersonStuckEvent(
-                      now,
-                      use.person(),
-                      use.from(),
-                      TransportMode.car,
-                      "waitingForHouseholdVehicle"));
-          qsim.getAgentCounter().incLost();
-          qsim.getAgentCounter().decLiving();
-        }
+        // The normal network cleanup does not know drivers who wait for a household car.
+        qsim.getEventsManager()
+            .processEvent(
+                new PersonStuckEvent(
+                    now,
+                    use.person(),
+                    use.from(),
+                    TransportMode.car,
+                    "waitingForHouseholdVehicle"));
+        qsim.getAgentCounter().incLost();
+        qsim.getAgentCounter().decLiving();
       }
       qsim.getEventsManager().processEvent(event);
     }

@@ -7,6 +7,7 @@ import java.util.Set;
 import org.matsim.api.core.v01.TransportMode;
 import org.matsim.api.core.v01.population.Leg;
 import org.matsim.api.core.v01.population.Person;
+import org.matsim.api.core.v01.population.PlanElement;
 import org.matsim.contribs.discrete_mode_choice.model.DiscreteModeChoiceTrip;
 import org.matsim.contribs.discrete_mode_choice.model.constraints.AbstractTripConstraint;
 import org.matsim.contribs.discrete_mode_choice.model.trip_based.TripConstraint;
@@ -33,10 +34,19 @@ public final class HouseholdCarTripConstraint extends AbstractTripConstraint {
 		return !deniedCarTrips.contains(trip.getIndex()) || !usesCar(candidate);
 	}
 
+	/** Asked for every denied trip of every mode chain, so without a stream. */
 	static boolean usesCar(TripCandidate candidate) {
-		return TransportMode.car.equals(candidate.getMode())
-				|| candidate instanceof RoutedTripCandidate routed && routed.getRoutedPlanElements().stream()
-						.anyMatch(element -> element instanceof Leg leg && TransportMode.car.equals(leg.getMode()));
+		if (TransportMode.car.equals(candidate.getMode())) {
+			return true;
+		}
+		if (candidate instanceof RoutedTripCandidate routed) {
+			for (PlanElement element : routed.getRoutedPlanElements()) {
+				if (element instanceof Leg leg && TransportMode.car.equals(leg.getMode())) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	public static final class Factory implements TripConstraintFactory {

@@ -138,7 +138,7 @@ public class SameFacilityLeisureTripConstraint extends AbstractTripConstraint {
 	 * constraint, so the count depends on the order of the selected constraints ({@code RunAdaptConfig} rebuilds the
 	 * trip constraint list from a {@code HashSet}) and includes candidates that a constraint asked later would reject
 	 * too; the tour-based model asks once per candidate mode chain, so it grows with the chains, not with the
-	 * trips.</li>
+	 * trips. Chains that the vehicle rule of the tour rejects are not built and not counted (VehicleModeChainGenerator).</li>
 	 * </ul>
 	 *
 	 * <p>

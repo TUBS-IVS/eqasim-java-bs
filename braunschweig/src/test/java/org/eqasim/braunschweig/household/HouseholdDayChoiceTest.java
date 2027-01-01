@@ -16,6 +16,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.eqasim.braunschweig.BraunschweigConfigurator;
 import org.eqasim.braunschweig.fares.zonal.FareOutcomeCounter;
@@ -83,6 +86,10 @@ public class HouseholdDayChoiceTest {
 
 	@Rule
 	public TemporaryFolder folder = new TemporaryFolder();
+
+	/** Every request that reached the routing modules of the fixture. */
+	private final List<String> routed = new ArrayList<>();
+	private double carTravelTime_s = 1800;
 
 	@Test
 	public void unrestrictedComparisonEqualsOrdinaryChoiceWithoutTheDayTicketCap() throws Exception {
@@ -389,16 +396,8 @@ public class HouseholdDayChoiceTest {
 	public void configuredCoordinatorUsesRealDmcAndRechecksTheNextRound() throws Exception {
 		var injector = injector(false, true, true);
 		var scenario = injector.getInstance(Scenario.class);
-		var households = scenario.getHouseholds();
-		var household = households.getFactory().createHousehold(Id.create(1, org.matsim.households.Household.class));
-		household.getAttributes().putAttribute("householdVehicleCountV1", 1);
-		households.getHouseholds().put(household.getId(), household);
-		var fleet = scenario.getVehicles();
-		var type = fleet.getFactory().createVehicleType(Id.create("car_petrol", org.matsim.vehicles.VehicleType.class));
-		fleet.addVehicleType(type);
-		var car = fleet.getFactory().createVehicle(Id.createVehicleId("shared"), type);
-		fleet.addVehicle(car);
-		household.addVehicleId(car.getId());
+		var household = householdWithOneCar(scenario);
+		var car = scenario.getVehicles().getVehicles().get(Id.createVehicleId("shared"));
 		var choice = injector.getInstance(HouseholdDayChoice.class);
 		for (String id : List.of("A", "B")) {
 			var input = day(id);
@@ -430,6 +429,156 @@ public class HouseholdDayChoiceTest {
 			}
 			org.junit.Assert.assertArrayEquals(new int[] {1, 1, 1, 1}, uses);
 		}
+	}
+
+	@Test
+	public void theDaysOfAHouseholdShareTheirRoutesAndNothingElseChanges() throws Exception {
+		Injector injector = injector(false, true, true);
+		var choice = injector.getInstance(HouseholdDayChoice.class);
+		Plan input = atFacilities(day(), injector);
+		for (int index : List.of(2, 6)) {
+			input.getPlanElements().get(index).getAttributes()
+					.putAttribute(ZoneParkingCarCostModel.ZONE_ATTRIBUTE, "fx_ev_street_v3");
+		}
+		Supplier<List<HouseholdDayChoice.Result>> days = () -> Stream.of(Set.<Integer>of(), Set.of(0, 1), Set.of(2, 3),
+				Set.of(0, 1, 2, 3)).flatMap(denied -> Stream.of(true, false)
+						.map(exempt -> choice.evaluate(input.getPerson(), input, denied, Map.of(0, exempt, 2, exempt))))
+				.toList();
+		var separate = days.get();
+		int separateRequests = routed.size();
+		routed.clear();
+		var together = HouseholdRoutes.rememberDuring(days);
+
+		assertEquals("no trip is routed twice for one time", Set.copyOf(routed).size(), routed.size());
+		assertTrue(routed.size() + " of " + separateRequests, routed.size() * 5 < separateRequests);
+		for (int i = 0; i < separate.size(); i++) {
+			assertEquals(separate.get(i).utility(), together.get(i).utility(), 0.0);
+			assertEquals(legs(separate.get(i).plan()), legs(together.get(i).plan()));
+		}
+		assertTrue("the tariff of the car still counts", together.get(0).utility() > together.get(1).utility());
+
+		// The days have the car trips in common, but a vehicle may only be assigned to one of them.
+		var first = (NetworkRoute) TripStructureUtils.getLegs(together.get(0).plan()).getFirst().getRoute();
+		var second = (NetworkRoute) TripStructureUtils.getLegs(together.get(1).plan()).getFirst().getRoute();
+		first.setVehicleId(Id.createVehicleId("assigned"));
+		assertNull(second.getVehicleId());
+	}
+
+	@Test
+	public void routesAreForgottenWithTheHouseholdBecauseTravelTimesChange() throws Exception {
+		Injector injector = injector(false, true, true);
+		var choice = injector.getInstance(HouseholdDayChoice.class);
+		Plan input = atFacilities(day(), injector);
+		Supplier<Double> travelTime = () -> TripStructureUtils.getLegs(choice.evaluate(input.getPerson(), input, Set.of(),
+				Map.of()).plan()).getFirst().getTravelTime().seconds();
+		assertEquals(1800, HouseholdRoutes.rememberDuring(travelTime), 0.0);
+		carTravelTime_s = 2400;
+		assertEquals(2400, HouseholdRoutes.rememberDuring(travelTime), 0.0);
+		carTravelTime_s = 1200;
+		assertEquals("nothing is remembered outside of a household", 1200, travelTime.get(), 0.0);
+	}
+
+	@Test
+	public void theCoordinatorRoutesEachTripOnceInEachPass() throws Exception {
+		Injector injector = injector(false, true, true);
+		var scenario = injector.getInstance(Scenario.class);
+		var household = householdWithOneCar(scenario);
+		var choice = injector.getInstance(HouseholdDayChoice.class);
+		for (String id : List.of("A", "B")) {
+			var person = atFacilities(day(id), injector).getPerson();
+			person.getAttributes().putAttribute("hasLicense", "yes");
+			scenario.getPopulation().addPerson(person);
+			household.addMemberId(person.getId());
+		}
+		var requests = new ArrayList<Integer>();
+		for (int pass = 0; pass < 2; pass++) {
+			for (var person : scenario.getPopulation().getPersons().values()) {
+				var bothByCar = choice.evaluate(person, person.getSelectedPlan(), Set.of(), Map.of()).plan();
+				assertEquals(List.of("car", "car", "car", "car"), modes(bothByCar));
+				person.addPlan(bothByCar);
+				person.setSelectedPlan(bothByCar);
+			}
+			routed.clear();
+			injector.getInstance(HouseholdCoordinator.class).coordinate();
+			assertEquals(Set.copyOf(routed).size(), routed.size());
+			requests.add(routed.size());
+		}
+		assertTrue(requests.getFirst() > 0);
+		assertEquals("the second pass starts without routes", requests.getFirst(), requests.getLast());
+	}
+
+	private static org.matsim.households.Household householdWithOneCar(Scenario scenario) {
+		var households = scenario.getHouseholds();
+		var household = households.getFactory().createHousehold(Id.create(1, org.matsim.households.Household.class));
+		household.getAttributes().putAttribute("householdVehicleCountV1", 1);
+		households.getHouseholds().put(household.getId(), household);
+		var fleet = scenario.getVehicles();
+		var type = fleet.getFactory().createVehicleType(Id.create("car_petrol", org.matsim.vehicles.VehicleType.class));
+		fleet.addVehicleType(type);
+		var car = fleet.getFactory().createVehicle(Id.createVehicleId("shared"), type);
+		fleet.addVehicle(car);
+		household.addVehicleId(car.getId());
+		return household;
+	}
+
+	/** Gives the activities the facilities of the scenario, as in every eqasim population. */
+	private static Plan atFacilities(Plan plan, Injector injector) {
+		var facilities = injector.getInstance(Scenario.class).getActivityFacilities();
+		for (var element : plan.getPlanElements()) {
+			if (element instanceof Activity activity) {
+				var id = Id.create(activity.getLinkId(), org.matsim.facilities.ActivityFacility.class);
+				if (!facilities.getFacilities().containsKey(id)) {
+					facilities.addActivityFacility(
+							facilities.getFactory().createActivityFacility(id, activity.getCoord(), activity.getLinkId()));
+				}
+				activity.setFacilityId(id);
+			}
+		}
+		return plan;
+	}
+
+	private static List<String> legs(Plan plan) {
+		return TripStructureUtils.getLegs(plan).stream()
+				.map(leg -> leg + " " + new TreeMap<>(leg.getAttributes().getAsMap())).toList();
+	}
+
+	/** The workers share every singleton of the real mode choice, so this covers more than the coordinator's own state. */
+	@Test
+	public void realDayChoicesDoNotDependOnTheNumberOfThreads() throws Exception {
+		var results = new java.util.HashSet<List<String>>();
+		for (int threads : List.of(1, 8)) {
+			var injector = injector(false, true, true);
+			injector.getInstance(Config.class).global().setNumberOfThreads(threads);
+			var scenario = injector.getInstance(Scenario.class);
+			var fleet = scenario.getVehicles();
+			var type = fleet.getFactory().createVehicleType(Id.create("car_petrol", org.matsim.vehicles.VehicleType.class));
+			fleet.addVehicleType(type);
+			var choice = injector.getInstance(HouseholdDayChoice.class);
+			for (int number = 1; number <= 60; number++) {
+				var household = scenario.getHouseholds().getFactory()
+						.createHousehold(Id.create(number, org.matsim.households.Household.class));
+				household.getAttributes().putAttribute("householdVehicleCountV1", 1);
+				scenario.getHouseholds().getHouseholds().put(household.getId(), household);
+				var car = fleet.getFactory().createVehicle(Id.createVehicleId("car of " + number), type);
+				fleet.addVehicle(car);
+				household.addVehicleId(car.getId());
+				for (String id : List.of(number + "A", number + "B")) {
+					var person = day(id).getPerson();
+					person.getAttributes().putAttribute("hasLicense", "yes");
+					scenario.getPopulation().addPerson(person);
+					household.addMemberId(person.getId());
+					var proposal = choice.evaluate(person, person.getSelectedPlan(), Set.of(), Map.of()).plan();
+					person.addPlan(proposal);
+					person.setSelectedPlan(proposal);
+				}
+			}
+			injector.getInstance(HouseholdCoordinator.class).coordinate();
+			results.add(scenario.getPopulation().getPersons().values().stream().map(Person::getSelectedPlan)
+					.map(plan -> plan.getPerson().getId() + " " + modes(plan) + " " + plan.getAttributes().getAttribute("utility"))
+					.toList());
+		}
+		assertEquals(1, results.size());
+		assertTrue("the shared car changes days", results.iterator().next().stream().anyMatch(day -> day.contains("pt")));
 	}
 
 	private Injector injector(boolean standalone, boolean cap) throws Exception {
@@ -503,7 +652,7 @@ public class HouseholdDayChoiceTest {
 		return Path.of(getClass().getResource(name).toURI()).toString();
 	}
 
-	private static TripRouter routes(Config config, TransitSchedule schedule) {
+	private TripRouter routes(Config config, TransitSchedule schedule) {
 		var factory = schedule.getFactory();
 		TransitStopFacility a = factory.createTransitStopFacility(Id.create("a", TransitStopFacility.class),
 				new Coord(565600, 5750000), false);
@@ -524,9 +673,10 @@ public class HouseholdDayChoiceTest {
 		Map<String, NetworkRoute> networkRoutes = new HashMap<>();
 		for (String mode : List.of("car", "pt", "walk")) {
 			router.setRoutingModule(mode, request -> {
+				routed.add(request.getPerson().getId() + " " + mode + " " + request.getDepartureTime());
 				Leg leg = PopulationUtils.createLeg(mode);
 				leg.setDepartureTime(request.getDepartureTime());
-				leg.setTravelTime(mode.equals("car") ? 1800 : 600);
+				leg.setTravelTime(mode.equals("car") ? carTravelTime_s : 600);
 				if (mode.equals("pt")) {
 					var route = new DefaultTransitPassengerRoute(a.getLinkId(), b.getLinkId(), a.getId(), b.getId(),
 							LINE, ROUTE);

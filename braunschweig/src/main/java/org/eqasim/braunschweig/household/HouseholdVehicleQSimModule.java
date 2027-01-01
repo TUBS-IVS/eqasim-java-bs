@@ -19,6 +19,15 @@ import org.matsim.core.mobsim.qsim.qnetsimengine.QNetsimEngineModule;
  * QSim is built. Each QSim rebuilds the order from these times, breaking ties by person ID and then
  * plan order. Personal vehicle mappings and the global vehicle behavior stay unchanged.
  *
+ * <p>A car that leaves the simulated area with its driver stays parked on the link where it left.
+ * When the driver has come back in, it starts on the link where the driver did so, see {@link
+ * CarLocation}.
+ *
+ * <p>The routing cars of an unresolved household, see {@link HouseholdCoordinator}, are parked where
+ * their first drive starts and depart like any other car under the global vehicle behavior. With
+ * {@code teleport}, the default, a day whose next drive starts elsewhere still runs. With {@code
+ * wait} its driver stays waiting at the pickup.
+ *
  * <p>The time of {@code householdVehicleReady} is the actual handover to the driver. Its {@code
  * plannedDeparture}, {@code requestTime} and {@code resourceWait} are in seconds, and {@code
  * carLeg} is the zero-based car leg index within the person's plan. Use MATSim's {@code
@@ -57,7 +66,6 @@ public final class HouseholdVehicleQSimModule extends AbstractQSimModule {
   protected void configureQSim() {
     bind(HouseholdVehicleSource.class).in(Singleton.class);
     addQSimComponentBinding(COMPONENT).to(HouseholdVehicleSource.class);
-    addVehicleHandlerBinding().to(HouseholdVehicleSource.class);
     bind(NetworkModeDepartureHandlerDefaultImpl.class);
     bind(NetworkModeDepartureHandler.class).to(HouseholdVehicleDepartures.class);
   }

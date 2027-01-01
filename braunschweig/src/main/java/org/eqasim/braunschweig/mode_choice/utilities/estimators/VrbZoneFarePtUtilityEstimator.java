@@ -1,7 +1,9 @@
 package org.eqasim.braunschweig.mode_choice.utilities.estimators;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.eqasim.braunschweig.fares.zonal.DayTicketCap;
 import org.eqasim.braunschweig.fares.zonal.DayTicketCapAdjustment;
@@ -39,11 +41,18 @@ import com.google.inject.name.Named;
  * where the cap binds, so that label counts evaluations, not travellers. Flat, external and fallback
  * outcomes are never capped. ASSUMPTION: the traveller anticipates the trips of the candidate tour and of
  * the day so far, not later tours.
+ *
+ * <p>The correction runs for every mode chain, always with the routed trips that the estimate cache holds for the person.
+ * Each of them is therefore priced once per person. Not thread-safe, like the model that owns the estimator.
  */
 public final class VrbZoneFarePtUtilityEstimator extends BraunschweigPtUtilityEstimator implements DayTicketCapAdjustment {
 	private final FareQuoteSource fares;
 	private final VrbFareModel model;
 	private final FareOutcomeCounter counter;
+
+	/** The prices of the routed trips of the current person, by the identity of their elements. */
+	private final Map<List<? extends PlanElement>, FareQuote> quotes = new IdentityHashMap<>();
+	private Person quotedPerson = null;
 
 	@Inject
 	public VrbZoneFarePtUtilityEstimator(BraunschweigModeParameters parameters, BraunschweigPtPredictor ptPredictor,
@@ -58,7 +67,7 @@ public final class VrbZoneFarePtUtilityEstimator extends BraunschweigPtUtilityEs
 	@Override
 	public double utilityAdjustment(Person person, DiscreteModeChoiceTrip trip, List<? extends PlanElement> elements,
 			List<TripCandidate> previousTrips) {
-		FareQuote current = fares.quoteWithoutCounting(person, elements);
+		FareQuote current = quoteOnce(person, elements);
 		if (!current.vrbCash()) {
 			return 0.0;
 		}
@@ -71,6 +80,14 @@ public final class VrbZoneFarePtUtilityEstimator extends BraunschweigPtUtilityEs
 				- estimateMonetaryCostUtilityAtCost(person, trip, elements, current.cents() / 100.0);
 	}
 
+	private FareQuote quoteOnce(Person person, List<? extends PlanElement> elements) {
+		if (person != quotedPerson) {
+			quotes.clear();
+			quotedPerson = person;
+		}
+		return quotes.computeIfAbsent(elements, routedTrip -> fares.quoteWithoutCounting(person, routedTrip));
+	}
+
 	/** Cash in euro cents a VRB cash trip adds to the person's day; package-visible for the unit test. */
 	long marginalCents(Person person, FareQuote current, List<TripCandidate> previousTrips) {
 		List<FareQuote> before = new ArrayList<>();
@@ -78,7 +95,7 @@ public final class VrbZoneFarePtUtilityEstimator extends BraunschweigPtUtilityEs
 			if (!TransportMode.pt.equals(candidate.getMode()) || !(candidate instanceof RoutedTripCandidate routed)) {
 				continue;
 			}
-			FareQuote earlier = fares.quoteWithoutCounting(person, routed.getRoutedPlanElements());
+			FareQuote earlier = quoteOnce(person, routed.getRoutedPlanElements());
 			if (earlier.vrbCash()) {
 				before.add(earlier);
 			}

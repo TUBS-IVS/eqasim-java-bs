@@ -171,6 +171,25 @@ public class VrbZoneFarePtUtilityEstimatorTest {
 		assertEquals(Map.of(FareQuote.DAY_TICKET_CAP_APPLIED, 1L), counter.snapshotAndReset());
 	}
 
+	/** A mode choice asks for the same routed trips in every mode chain. */
+	@Test
+	public void eachRoutedTripIsPricedOnceForEachPerson() throws Exception {
+		// The third city trip is free after the day ticket, so the correction is not zero.
+		FareQuoteSource fares = source(CITY, CITY, CITY);
+		VrbZoneFarePtUtilityEstimator estimator = vrb(fares);
+		List<TripCandidate> earlier = earlierPtTrips(2);
+		List<PlanElement> current = route(2);
+		Person first = person();
+		double correction = estimator.utilityAdjustment(first, trip, current, earlier);
+		assertTrue(correction > 0.0);
+		assertEquals(correction, estimator.utilityAdjustment(first, trip, current, earlier), 0.0);
+		verify(fares, times(3)).quoteWithoutCounting(any(), any());
+
+		// The price depends on the age and the subscription of the person, so another person is priced anew.
+		estimator.utilityAdjustment(person(), trip, current, earlier);
+		verify(fares, times(6)).quoteWithoutCounting(any(), any());
+	}
+
 	@Test
 	public void marginalCashIsCappedAtTheCityDayTicket() throws Exception {
 		VrbZoneFarePtUtilityEstimator estimator = vrb(source(CITY, CITY, CITY));
