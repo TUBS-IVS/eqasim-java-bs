@@ -33,6 +33,8 @@ import org.eqasim.core.analysis.pt.PublicTransportLegWriter;
 import org.eqasim.core.analysis.trips.TripItem;
 import org.eqasim.core.analysis.trips.TripReaderFromPopulation;
 import org.eqasim.core.analysis.trips.TripWriter;
+import org.eqasim.core.components.traffic.CrossingPenalty;
+import org.eqasim.core.components.traffic.CrossingPenaltyTravelTime;
 import org.eqasim.core.components.travel_time.RecordedTravelTime;
 import org.eqasim.core.misc.InjectorBuilder;
 import org.eqasim.core.scenario.validation.ScenarioValidator;
@@ -209,7 +211,15 @@ public class RunStandaloneModeChoice {
         recordedTravelTimesPath.ifPresent(path -> injectorBuilder.addOverridingModule(new AbstractModule() {
             @Override
             public void install() {
-                addTravelTimeBinding("car").to(RecordedTravelTime.class);
+                addTravelTimeBinding("car").to(CrossingPenaltyTravelTime.class);
+            }
+
+            // The recording holds the free speed where no vehicle was observed
+            @Provides
+            @Singleton
+            CrossingPenaltyTravelTime provideCrossingPenaltyTravelTime(RecordedTravelTime recordedTravelTime,
+                    CrossingPenalty crossingPenalty) {
+                return new CrossingPenaltyTravelTime(recordedTravelTime, crossingPenalty);
             }
 
             @Provides
