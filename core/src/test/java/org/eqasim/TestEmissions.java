@@ -174,7 +174,9 @@ public class TestEmissions {
 		// eqasim-bs#465: more completed car legs, see above (formerly 640230)
 		// eqasim-bs#678: one more trip router per replanning thread draws once more from MATSim's random stream
 		// (formerly 641382)
-		assertEquals(640002, countLines(new File("melun_test/output/output_emissions_events.xml.gz")));
+		// eqasim-bs#772: the router plans empty links with the crossing penalty, so a few cars take another route (formerly
+		// 640002)
+		assertEquals(639922, countLines(new File("melun_test/output/output_emissions_events.xml.gz")));
 
 		RunExportEmissionsNetwork.main(new String[] { "--config-path", "melun_test/input/config.xml",
 				"--pollutants", "PM,CO,NOx,Unknown", "--time-bin-size", "3600",
@@ -191,7 +193,8 @@ public class TestEmissions {
 		// 2290 Melun pt departures per iteration), the bins are 42234 (formerly 42242)
 		// eqasim-bs#678: one more trip router per replanning thread draws once more from MATSim's random stream
 		// (formerly 42234)
-		assertEquals(41886, features.size());
+		// eqasim-bs#772: other routes, see above (formerly 41886)
+		assertEquals(41773, features.size());
 
 		SimpleFeature feature = features.stream().filter(f -> f.getAttribute("link").toString().equals("163994")
 				& f.getAttribute("time").toString().equals("43200")).findFirst().orElse(null);
