@@ -106,6 +106,15 @@ public class CentralParametersTest {
 		RunInjectFreight.adaptConfig(changed);
 		assertEquals(0.1, weight(changed, "ReRoute", "freight"), 0.0);
 		assertEquals(0.9, weight(changed, "KeepLastSelected", "freight"), 0.0);
+
+		// Weights are relative: 2 of 40 is a share of 5 percent, too.
+		Config relative = load(adapt("relative.xml", SAME_VALUES[10], "2.0", SAME_VALUES[12], "38.0"));
+		RunInjectFreight.adaptConfig(relative);
+		assertEquals(0.05, weight(relative, "ReRoute", "freight"), 1e-12);
+		assertEquals(0.95, weight(relative, "KeepLastSelected", "freight"), 1e-12);
+
+		Config without = load(adapt("without.xml", SAME_VALUES[10], "0.0"));
+		assertThrows(IllegalStateException.class, () -> RunInjectFreight.adaptConfig(without));
 	}
 
 	private static double weight(Config config, String strategy, String subpopulation) {

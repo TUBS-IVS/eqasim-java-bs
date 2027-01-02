@@ -343,27 +343,42 @@ public class RunInjectFreight {
 		// regardless of its subpopulation (verified on a real 1% run). Freight
 		// agents have a single plan and a single mode, so a score-based selector
 		// would add nothing anyway; route updates come from ReRoute below.
+		double reroutingShare = replanningShare(config);
 		StrategySettings selector = new StrategySettings();
 		selector.setStrategyName("KeepLastSelected");
 		selector.setSubpopulation(FREIGHT_SUBPOPULATION);
-		selector.setWeight(1.0 - replanningShare(config));
+		selector.setWeight(1.0 - reroutingShare);
 		config.replanning().addStrategySettings(selector);
 
 		StrategySettings reroute = new StrategySettings();
 		reroute.setStrategyName("ReRoute");
 		reroute.setSubpopulation(FREIGHT_SUBPOPULATION);
-		reroute.setWeight(replanningShare(config));
+		reroute.setWeight(reroutingShare);
 		config.replanning().addStrategySettings(reroute);
 
 		EqasimConfigGroup eqasimConfig = EqasimConfigGroup.get(config);
 		eqasimConfig.setEstimator(TRUCK_MODE, BraunschweigModeChoiceModule.FREIGHT_TRUCK_ESTIMATOR_NAME);
 	}
 
-	/** The share of the residents that chooses modes anew in an iteration; freight agents are rerouted at the same rate. */
+	/**
+	 * The share of the residents that chooses modes anew in an iteration; freight agents are rerouted at the same rate.
+	 * Strategy weights are relative in MATSim, so the share is the weight divided by the sum of the residents' weights.
+	 */
 	private static double replanningShare(Config config) {
-		return config.replanning().getStrategySettings().stream()
-				.filter(strategy -> DiscreteModeChoiceModule.STRATEGY_NAME.equals(strategy.getStrategyName()))
-				.mapToDouble(StrategySettings::getWeight).findFirst().orElseThrow(() -> new IllegalStateException(
-						"the config has no " + DiscreteModeChoiceModule.STRATEGY_NAME + " strategy to take the share from"));
+		double modeChoiceWeight = 0.0;
+		double totalWeight = 0.0;
+		for (StrategySettings strategy : config.replanning().getStrategySettings()) {
+			if (strategy.getSubpopulation() == null) {
+				totalWeight += strategy.getWeight();
+				if (DiscreteModeChoiceModule.STRATEGY_NAME.equals(strategy.getStrategyName())) {
+					modeChoiceWeight += strategy.getWeight();
+				}
+			}
+		}
+		if (!(modeChoiceWeight > 0.0)) {
+			throw new IllegalStateException("the residents have no " + DiscreteModeChoiceModule.STRATEGY_NAME
+					+ " strategy with a weight above 0 to take the rerouting share of freight from");
+		}
+		return modeChoiceWeight / totalWeight;
 	}
 }
