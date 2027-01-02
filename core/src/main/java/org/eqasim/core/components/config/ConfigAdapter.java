@@ -18,6 +18,9 @@ public class ConfigAdapter {
 		configurator.updateConfig(config);
 		adapter.accept(config, cmd.getOptionStrict("prefix"));
 
+		// Options of the form --config:MODULE.PARAM come last, so that the caller can override a value set by the adapter.
+		cmd.applyConfiguration(config);
+
 		new ConfigWriter(config).write(cmd.getOptionStrict("output-path"));
 	}
 

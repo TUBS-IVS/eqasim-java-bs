@@ -362,7 +362,8 @@ public class HouseholdDayChoiceTest {
 		person.getAttributes().putAttribute("carAvailability", "all");
 		person.getAttributes().putAttribute("carPassengerAvailability", "none");
 		person.getAttributes().putAttribute("bicycleAvailability", "none");
-		person.getAttributes().putAttribute("householdIncomeEur", 3200.0);
+		person.getAttributes().putAttribute("householdIncomeEur",
+				BraunschweigModeParameters.buildDefault().referenceHouseholdIncome_MU);
 		person.getAttributes().putAttribute("ptSubscriptionType", "single_ticket");
 		Plan plan = PopulationUtils.createPlan(person);
 		person.addPlan(plan);

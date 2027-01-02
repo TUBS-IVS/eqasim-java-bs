@@ -26,6 +26,7 @@ import org.matsim.api.core.v01.population.Population;
 import org.matsim.core.config.Config;
 import org.matsim.core.config.ConfigUtils;
 import org.matsim.core.config.ConfigWriter;
+import org.matsim.core.config.groups.ReplanningConfigGroup.StrategySettings;
 import org.matsim.core.network.NetworkUtils;
 import org.matsim.core.network.io.NetworkWriter;
 import org.matsim.core.population.PopulationUtils;
@@ -141,6 +142,11 @@ public class RunInjectFreightBoundaryLinkTest {
 		config.network().setInputFile("network.xml");
 		config.plans().setInputFile("population.xml");
 		config.vehicles().setVehiclesFile("vehicles.xml");
+		// The strategy of the residents, whose share the freight agents take over.
+		StrategySettings modeChoice = new StrategySettings();
+		modeChoice.setStrategyName("DiscreteModeChoice");
+		modeChoice.setWeight(0.05);
+		config.replanning().addStrategySettings(modeChoice);
 		Path configPath = directory.resolve("config.xml");
 		new ConfigWriter(config).write(configPath.toString());
 		return configPath;
