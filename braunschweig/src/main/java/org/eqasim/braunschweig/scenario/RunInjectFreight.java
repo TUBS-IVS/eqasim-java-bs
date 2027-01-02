@@ -35,6 +35,7 @@ import org.matsim.api.core.v01.population.Population;
 import org.matsim.api.core.v01.population.PopulationFactory;
 import org.matsim.core.config.CommandLine;
 import org.matsim.core.config.CommandLine.ConfigurationException;
+import org.matsim.contribs.discrete_mode_choice.modules.DiscreteModeChoiceModule;
 import org.matsim.core.config.Config;
 import org.matsim.core.config.ConfigUtils;
 import org.matsim.core.config.ConfigWriter;
@@ -312,7 +313,7 @@ public class RunInjectFreight {
 		}
 	}
 
-	private static void adaptConfig(Config config) {
+	static void adaptConfig(Config config) {
 		Set<String> mainModes = new HashSet<>(config.qsim().getMainModes());
 		mainModes.add(TRUCK_MODE);
 		config.qsim().setMainModes(mainModes);
@@ -336,25 +337,48 @@ public class RunInjectFreight {
 		}
 
 		// KeepLastSelected mirrors the resident strategy mix (DiscreteModeChoice +
-		// KeepLastSelected). A score-based selector (e.g. ChangeExpBeta) is NOT
+		// KeepLastSelected), with the weights of that mix. A score-based selector (e.g. ChangeExpBeta) is NOT
 		// allowed here: eqasim enforces mode-choice-in-the-loop and the DMC
 		// ModeChoiceInTheLoopChecker aborts on ANY enabled ChangeExpBeta strategy,
 		// regardless of its subpopulation (verified on a real 1% run). Freight
 		// agents have a single plan and a single mode, so a score-based selector
 		// would add nothing anyway; route updates come from ReRoute below.
+		double reroutingShare = replanningShare(config);
 		StrategySettings selector = new StrategySettings();
 		selector.setStrategyName("KeepLastSelected");
 		selector.setSubpopulation(FREIGHT_SUBPOPULATION);
-		selector.setWeight(0.95);
+		selector.setWeight(1.0 - reroutingShare);
 		config.replanning().addStrategySettings(selector);
 
 		StrategySettings reroute = new StrategySettings();
 		reroute.setStrategyName("ReRoute");
 		reroute.setSubpopulation(FREIGHT_SUBPOPULATION);
-		reroute.setWeight(0.05);
+		reroute.setWeight(reroutingShare);
 		config.replanning().addStrategySettings(reroute);
 
 		EqasimConfigGroup eqasimConfig = EqasimConfigGroup.get(config);
 		eqasimConfig.setEstimator(TRUCK_MODE, BraunschweigModeChoiceModule.FREIGHT_TRUCK_ESTIMATOR_NAME);
+	}
+
+	/**
+	 * The share of the residents that chooses modes anew in an iteration; freight agents are rerouted at the same rate.
+	 * Strategy weights are relative in MATSim, so the share is the weight divided by the sum of the residents' weights.
+	 */
+	private static double replanningShare(Config config) {
+		double modeChoiceWeight = 0.0;
+		double totalWeight = 0.0;
+		for (StrategySettings strategy : config.replanning().getStrategySettings()) {
+			if (strategy.getSubpopulation() == null) {
+				totalWeight += strategy.getWeight();
+				if (DiscreteModeChoiceModule.STRATEGY_NAME.equals(strategy.getStrategyName())) {
+					modeChoiceWeight += strategy.getWeight();
+				}
+			}
+		}
+		if (!(modeChoiceWeight > 0.0)) {
+			throw new IllegalStateException("the residents have no " + DiscreteModeChoiceModule.STRATEGY_NAME
+					+ " strategy with a weight above 0 to take the rerouting share of freight from");
+		}
+		return modeChoiceWeight / totalWeight;
 	}
 }

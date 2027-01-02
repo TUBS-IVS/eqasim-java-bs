@@ -2,6 +2,7 @@ package org.eqasim.braunschweig.mode_choice;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -55,6 +56,7 @@ import org.matsim.contribs.discrete_mode_choice.modules.config.DiscreteModeChoic
 import org.matsim.core.config.CommandLine;
 import org.matsim.core.config.CommandLine.ConfigurationException;
 import org.matsim.core.config.Config;
+import org.matsim.core.config.ConfigGroup;
 
 import ch.sbb.matsim.routing.pt.raptor.DefaultRaptorStopFinder;
 import ch.sbb.matsim.routing.pt.raptor.RaptorInVehicleCostCalculator;
@@ -199,7 +201,8 @@ public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
 
 	/**
 	 * The mode parameters of the run: the defaults, the parameter file, the command line and then, with an enabled
-	 * braunschweigDrivingCosts module, its {@code carConstantShift_u} added to {@code car.alpha_u}.
+	 * braunschweigDrivingCosts module, its {@code carConstantShift_u} added to {@code car.alpha_u}. A relative path of
+	 * the parameter file refers to the directory of the config, so the file can travel with the scenario.
 	 */
 	@Provides
 	@Singleton
@@ -208,7 +211,7 @@ public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
 		BraunschweigModeParameters parameters = BraunschweigModeParameters.buildDefault();
 
 		if (config.getModeParametersPath() != null) {
-			ParameterDefinition.applyFile(new File(config.getModeParametersPath()), parameters);
+			ParameterDefinition.applyFile(resolve(config.getModeParametersPath(), matsimConfig), parameters);
 		}
 
 		ParameterDefinition.applyCommandLine("mode-choice-parameter", commandLine, parameters);
@@ -221,6 +224,15 @@ public class BraunschweigModeChoiceModule extends AbstractEqasimExtension {
 					DrivingCostConfigGroup.GROUP_NAME, drivingCosts.getCarConstantShift_u());
 		}
 		return parameters;
+	}
+
+	/** A path relative to the config file, like every other MATSim input path; absolute paths stay. */
+	private static File resolve(String path, Config config) {
+		try {
+			return new File(ConfigGroup.getInputFileURL(config.getContext(), path).toURI());
+		} catch (URISyntaxException error) {
+			throw new IllegalArgumentException("cannot resolve the parameter file " + path, error);
+		}
 	}
 
 	@Provides
