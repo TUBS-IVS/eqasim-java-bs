@@ -33,6 +33,8 @@ import org.eqasim.core.analysis.pt.PublicTransportLegWriter;
 import org.eqasim.core.analysis.trips.TripItem;
 import org.eqasim.core.analysis.trips.TripReaderFromPopulation;
 import org.eqasim.core.analysis.trips.TripWriter;
+import org.eqasim.core.components.traffic.CrossingPenalty;
+import org.eqasim.core.components.traffic.CrossingPenaltyTravelTime;
 import org.eqasim.core.components.travel_time.RecordedTravelTime;
 import org.eqasim.core.misc.InjectorBuilder;
 import org.eqasim.core.scenario.validation.ScenarioValidator;
@@ -84,18 +86,23 @@ import com.google.inject.Singleton;
  * - simulate-after: the full name of a class that can be used to run a one-iteration simulation after the mode choice. The provided class should be be runnable (having a static main(String[] args) that expect a config-path argument as well as arguments prefixed with 'config:' that can be used to override configuration elements.
  */
 public class RunStandaloneModeChoice {
+    /**
+     * Free speed travel time times the factor of the time of day, plus the crossing penalty, which congestion does not scale.
+     */
     public static class TravelTimeFactors implements TravelTime {
 
         private final String filePath;
         private final FreeSpeedTravelTime freeSpeedTravelTime;
+        private final CrossingPenalty crossingPenalty;
         private List<Double> congestionSlotUpperBounds;
         private List<Double> congestionSlotSpeedFactor;
         private static final String CSV_SEPARATOR = ";";
         private static final String TIME_UPPER_BOUND_COLUMN = "timeUpperBound";
         private static final String CONGESTION_FACTOR_COLUMN = "travelTimeFactor";
 
-        public TravelTimeFactors(String filePath) {
+        public TravelTimeFactors(String filePath, CrossingPenalty crossingPenalty) {
             this.filePath = filePath;
+            this.crossingPenalty = crossingPenalty;
             this.freeSpeedTravelTime = new FreeSpeedTravelTime();
             try {
                 this.readFile();
@@ -131,12 +138,13 @@ public class RunStandaloneModeChoice {
 
         @Override
         public double getLinkTravelTime(Link link, double time, Person person, Vehicle vehicle) {
-            int slotIndex;
-            for(slotIndex=this.congestionSlotSpeedFactor.size()-1; slotIndex>0 && congestionSlotUpperBounds.get(slotIndex)>time; slotIndex--);
-            if(slotIndex < 0) {
-                slotIndex=0;
+            // The first slot that ends after the given time. The last one also covers everything after its end.
+            int slotIndex = 0;
+            while (slotIndex < congestionSlotUpperBounds.size() - 1 && congestionSlotUpperBounds.get(slotIndex) <= time) {
+                slotIndex++;
             }
-            return this.freeSpeedTravelTime.getLinkTravelTime(link, time, person, vehicle) * congestionSlotSpeedFactor.get(slotIndex);
+            return this.freeSpeedTravelTime.getLinkTravelTime(link, time, person, vehicle) * congestionSlotSpeedFactor.get(slotIndex)
+                    + crossingPenalty.calculateCrossingPenalty(link);
         }
     }
 
@@ -202,14 +210,28 @@ public class RunStandaloneModeChoice {
         travelTimesFactorsPath.ifPresent(path -> injectorBuilder.addOverridingModule(new AbstractModule() {
             @Override
             public void install() {
-                addTravelTimeBinding("car").toInstance(new TravelTimeFactors(path));
+                addTravelTimeBinding("car").to(TravelTimeFactors.class);
+            }
+
+            @Provides
+            @Singleton
+            TravelTimeFactors provideTravelTimeFactors(CrossingPenalty crossingPenalty) {
+                return new TravelTimeFactors(path, crossingPenalty);
             }
         }));
 
         recordedTravelTimesPath.ifPresent(path -> injectorBuilder.addOverridingModule(new AbstractModule() {
             @Override
             public void install() {
-                addTravelTimeBinding("car").to(RecordedTravelTime.class);
+                addTravelTimeBinding("car").to(CrossingPenaltyTravelTime.class);
+            }
+
+            // The recording holds the free speed where no vehicle was observed
+            @Provides
+            @Singleton
+            CrossingPenaltyTravelTime provideCrossingPenaltyTravelTime(RecordedTravelTime recordedTravelTime,
+                    CrossingPenalty crossingPenalty) {
+                return new CrossingPenaltyTravelTime(recordedTravelTime, crossingPenalty);
             }
 
             @Provides

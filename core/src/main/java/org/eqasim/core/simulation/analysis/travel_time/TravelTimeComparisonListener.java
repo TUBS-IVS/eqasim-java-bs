@@ -7,10 +7,14 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import org.apache.commons.math3.stat.descriptive.DescriptiveStatistics;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.IdMap;
 import org.matsim.api.core.v01.TransportMode;
@@ -36,6 +40,8 @@ import org.matsim.core.utils.timing.TimeTracker;
 public class TravelTimeComparisonListener
         implements IterationStartsListener, IterationEndsListener, PersonDepartureEventHandler,
         PersonArrivalEventHandler {
+    private static final Logger logger = LogManager.getLogger(TravelTimeComparisonListener.class);
+
     static public final String DETAILED_OUTPUT_NAME = "detailed_travel_time_comparison.csv";
     static public final String HOURLY_OUTPUT_NAME = "hourly_travel_time_comparison.csv";
     static public final String OVERALL_OUTPUT_NAME = "travel_time_comparison.csv";
@@ -175,9 +181,16 @@ public class TravelTimeComparisonListener
                     }) + "\n");
                 }
 
+                Map<String, Integer> unfinishedLegs = new TreeMap<>();
+                Map<String, Integer> plannedLegs = new TreeMap<>();
+
                 for (Person person : population.getPersons().values()) {
                     TimeTracker timeTracker = new TimeTracker(timeInterpretation);
                     int legIndex = 0;
+
+                    // The finished legs are stored per mode, so the n-th leg of a mode in the plan belongs to the n-th
+                    // finished leg of that mode. The index over all legs also counts the walks to and from the car.
+                    Map<String, Integer> modeLegIndices = new HashMap<>();
 
                     Plan plan = person.getSelectedPlan();
 
@@ -192,8 +205,11 @@ public class TravelTimeComparisonListener
                                 double trackedDepartureTime = Double.NaN;
                                 double trackedTravelTime = Double.NaN;
 
-                                if (legIndex < finished.size()) {
-                                    FinishedLegItem item = finished.get(legIndex);
+                                int modeLegIndex = modeLegIndices.merge(leg.getMode(), 1, Integer::sum) - 1;
+                                plannedLegs.merge(leg.getMode(), 1, Integer::sum);
+
+                                if (modeLegIndex < finished.size()) {
+                                    FinishedLegItem item = finished.get(modeLegIndex);
                                     trackedDepartureTime = item.departureTime;
                                     trackedTravelTime = item.travelTime;
                                 }
@@ -214,7 +230,10 @@ public class TravelTimeComparisonListener
                                     }) + "\n");
                                 }
 
-                                if (plannedTravelTime > 0.0 || trackedTravelTime > 0.0) {
+                                if (Double.isNaN(trackedTravelTime)) {
+                                    // not finished, e.g. still on the road at the end of the simulation
+                                    unfinishedLegs.merge(leg.getMode(), 1, Integer::sum);
+                                } else if (plannedTravelTime > 0.0 || trackedTravelTime > 0.0) {
                                     int hour = (int) Math.floor(plannedDepartureTime / 3600.0);
                                     if (hour < 24 && hour >= 0) {
                                         hourlySummary.get(leg.getMode()).get(hour)
@@ -245,6 +264,11 @@ public class TravelTimeComparisonListener
                 if (detailsWriter != null) {
                     detailsWriter.close();
                 }
+
+                unfinishedLegs.forEach((mode, count) -> logger.warn(
+                        "Iteration {}: {} of {} planned {} legs ({} %) have no arrival and are left out of the travel time summaries",
+                        event.getIteration(), count, plannedLegs.get(mode), mode,
+                        String.format(Locale.ROOT, "%.1f", 100.0 * count / plannedLegs.get(mode))));
 
                 BufferedWriter hourlyWriter = IOUtils.getAppendingBufferedWriter(
                         outputHierarchy.getIterationFilename(event.getIteration(), HOURLY_OUTPUT_NAME));

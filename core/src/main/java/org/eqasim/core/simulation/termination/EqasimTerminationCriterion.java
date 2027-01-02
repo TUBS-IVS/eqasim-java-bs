@@ -43,7 +43,8 @@ public class EqasimTerminationCriterion implements TerminationCriterion {
 
 		if (iteration > firstIteration && iteration >= minimumIteration) {
 			// check if we may terminate
-			TerminationData terminationData = prepareTerminationData(iteration);
+			// the iteration has not started yet, so the values are those of the previous one
+			TerminationData terminationData = prepareTerminationData(iteration - 1);
 			history.add(terminationData);
 			writer.write(history);
 
@@ -80,6 +81,7 @@ public class EqasimTerminationCriterion implements TerminationCriterion {
 		return doTerminate;
 	}
 
+	/** @param iteration the finished iteration that the current indicator values belong to */
 	private TerminationData prepareTerminationData(int iteration) {
 		// obtain indicator values
 		ImmutableMap.Builder<String, Double> indicatorValues = ImmutableMap.builder();
@@ -88,7 +90,7 @@ public class EqasimTerminationCriterion implements TerminationCriterion {
 			indicatorValues.put(item.getKey(), item.getValue().getValue());
 		}
 
-		IterationData iterationData = new IterationData(iteration - 1, indicatorValues.build());
+		IterationData iterationData = new IterationData(iteration, indicatorValues.build());
 
 		// obtain criterion values
 		ImmutableMap.Builder<String, Double> criterionValues = ImmutableMap.builder();
@@ -97,7 +99,7 @@ public class EqasimTerminationCriterion implements TerminationCriterion {
 			criterionValues.put(item.getKey(), item.getValue().calculate(history, iterationData));
 		}
 
-		TerminationData terminationData = new TerminationData(iteration - 1, iterationData.indicators,
+		TerminationData terminationData = new TerminationData(iteration, iterationData.indicators,
 				criterionValues.build());
 
 		return terminationData;
