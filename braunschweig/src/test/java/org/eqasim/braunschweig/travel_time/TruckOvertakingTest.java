@@ -86,6 +86,30 @@ public class TruckOvertakingTest {
 		assertEquals(result.travelTimes.get("car"), result.travelTimes.get("car_passenger"), 0);
 	}
 
+	/** The truck departs two time bins later, so only the car was measured in the bin that is read. */
+	@Test
+	public void aTruckSeesTheDelayOfTheCarsWhereNoTruckWasMeasured() throws Exception {
+		Result result = run(LinkDynamics.PassingQ, TrafficDynamics.kinematicWaves, true, true, false, 3000);
+		assertEquals(50, result.travelTimes.get("car"), 2);
+		assertEquals(result.travelTimes.get("car"), result.travelTimes.get("truck"), 0);
+		Result without = run(LinkDynamics.PassingQ, TrafficDynamics.kinematicWaves, true, false, false, 3000);
+		assertEquals(40, without.travelTimes.get("truck"), 1);
+	}
+
+	@Test
+	public void aTruckNeverExpectsMoreThanItsMaximumSpeed() {
+		Network network = NetworkUtils.createNetwork();
+		addNetwork(network);
+		VehicleType type = VehicleUtils.createVehicleType(Id.create("truck", VehicleType.class));
+		type.setMaximumVelocity(10);
+		var truck = VehicleUtils.createVehicle(Id.createVehicleId("truck"), type);
+		Link main = network.getLinks().get(MAIN);
+		TravelTime travelTime = new SlowerModeTravelTime((link, time, person, vehicle) -> 40,
+				(link, time, person, vehicle) -> 50);
+		assertEquals(100, travelTime.getLinkTravelTime(main, 0, null, truck), 0);
+		assertEquals(50, travelTime.getLinkTravelTime(main, 0, null, null), 0);
+	}
+
 	@Test
 	public void withoutTheModuleThePassengersWouldGetFreeFlowTimes() throws Exception {
 		Result result = run(LinkDynamics.PassingQ, TrafficDynamics.kinematicWaves, true, false, false);
@@ -106,13 +130,20 @@ public class TruckOvertakingTest {
 		config.routing().setNetworkModes(List.of("car", "car_passenger", "motorcycle", "truck"));
 		config.qsim().setMainModes(List.of("car", "truck"));
 		config.travelTimeCalculator().setSeparateModes(true);
-		assertEquals(Set.of("car_passenger", "motorcycle"), RoadlessModeTravelTimeModule.roadlessModes(config));
+		assertEquals(Set.of("car_passenger", "motorcycle"), SeparateTravelTimesModule.roadlessModes(config));
+		assertEquals(Set.of("truck"), SeparateTravelTimesModule.otherRoadModes(config));
 		config.travelTimeCalculator().setSeparateModes(false);
-		assertEquals(Set.of(), RoadlessModeTravelTimeModule.roadlessModes(config));
+		assertEquals(Set.of(), SeparateTravelTimesModule.roadlessModes(config));
+		assertEquals(Set.of(), SeparateTravelTimesModule.otherRoadModes(config));
 	}
 
 	private Result run(LinkDynamics linkDynamics, TrafficDynamics trafficDynamics, boolean separate, boolean withModule,
 			boolean lanes) throws Exception {
+		return run(linkDynamics, trafficDynamics, separate, withModule, lanes, TRUCK_DEPARTURE);
+	}
+
+	private Result run(LinkDynamics linkDynamics, TrafficDynamics trafficDynamics, boolean separate, boolean withModule,
+			boolean lanes, double truckDeparture) throws Exception {
 		Config config = ConfigUtils.createConfig();
 		config.controller().setOutputDirectory(temporaryFolder.newFolder().toPath().resolve("output").toString());
 		config.controller().setLastIteration(0);
@@ -142,13 +173,13 @@ public class TruckOvertakingTest {
 		if (lanes) {
 			addLanes(scenario);
 		}
-		addDriver(scenario, "truck", 10, TRUCK_DEPARTURE);
+		addDriver(scenario, "truck", 10, truckDeparture);
 		addDriver(scenario, "car", 20, CAR_DEPARTURE);
 
 		Map<String, Double> leaveTimes = new HashMap<>();
 		Controler controler = new Controler(scenario);
 		if (withModule) {
-			controler.addOverridingModule(new RoadlessModeTravelTimeModule());
+			controler.addOverridingModule(new SeparateTravelTimesModule());
 		}
 		controler.addOverridingModule(new AbstractModule() {
 			@Override
