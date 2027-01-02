@@ -51,13 +51,14 @@ public class BraunschweigModeParameters extends ModeParameters {
 		// eqasim Switzerland estimation (ZurichModeParameters.buildFrom6Feb2020:
 		// lambdaCostHouseholdIncome = -0.8169), the canonical eqasim income elasticity;
 		// no local re-estimation exists yet (Task B1, deferred). referenceHouseholdIncome_MU
-		// is the synthetic-population mean monthly household income in EUR -- a provisional
-		// value pending the mean logged by the next full synthesis run (the legacy incommuter
-		// income constant was 3000 EUR/month; ZGB net household income is of this order).
-		// With income == reference the interaction term is exactly 1.0, so this is a neutral
-		// reference point, not an additive offset.
+		// is the monthly household income in EUR at which the mean income factor over all
+		// residents of the Braunschweig region is 1, so that income shifts the weight of costs
+		// between persons but not its mean level. It is not the mean income: the factor is
+		// convex, so at the mean income it would average clearly above 1. Derived from the full
+		// synthetic population of 2025 (3219.50, rounded; 3213.89 for the census date 2022) for
+		// this lambda, see ADR-0315 in eqasim-bs. Derive it again when lambda or the incomes change.
 		parameters.lambdaCostIncome = -0.8169;
-		parameters.referenceHouseholdIncome_MU = 3200.0;
+		parameters.referenceHouseholdIncome_MU = 3220.0;
 
 		// Car
 		parameters.car.alpha_u = 0.4; // -0.201465;
