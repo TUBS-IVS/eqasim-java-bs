@@ -204,7 +204,14 @@ public class RunStandaloneModeChoice {
         travelTimesFactorsPath.ifPresent(path -> injectorBuilder.addOverridingModule(new AbstractModule() {
             @Override
             public void install() {
-                addTravelTimeBinding("car").toInstance(new TravelTimeFactors(path));
+                addTravelTimeBinding("car").to(CrossingPenaltyTravelTime.class);
+            }
+
+            // The factors scale the free speed, so an uncongested slot has to keep the crossing penalty
+            @Provides
+            @Singleton
+            CrossingPenaltyTravelTime provideCrossingPenaltyTravelTime(CrossingPenalty crossingPenalty) {
+                return new CrossingPenaltyTravelTime(new TravelTimeFactors(path), crossingPenalty);
             }
         }));
 

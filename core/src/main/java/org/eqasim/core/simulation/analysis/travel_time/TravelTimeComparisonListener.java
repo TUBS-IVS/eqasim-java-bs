@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -181,6 +182,7 @@ public class TravelTimeComparisonListener
                 }
 
                 Map<String, Integer> unfinishedLegs = new TreeMap<>();
+                Map<String, Integer> plannedLegs = new TreeMap<>();
 
                 for (Person person : population.getPersons().values()) {
                     TimeTracker timeTracker = new TimeTracker(timeInterpretation);
@@ -204,6 +206,7 @@ public class TravelTimeComparisonListener
                                 double trackedTravelTime = Double.NaN;
 
                                 int modeLegIndex = modeLegIndices.merge(leg.getMode(), 1, Integer::sum) - 1;
+                                plannedLegs.merge(leg.getMode(), 1, Integer::sum);
 
                                 if (modeLegIndex < finished.size()) {
                                     FinishedLegItem item = finished.get(modeLegIndex);
@@ -262,10 +265,10 @@ public class TravelTimeComparisonListener
                     detailsWriter.close();
                 }
 
-                if (!unfinishedLegs.isEmpty()) {
-                    logger.warn("Iteration {}: planned legs without an arrival, left out of the travel time summaries: {}",
-                            event.getIteration(), unfinishedLegs);
-                }
+                unfinishedLegs.forEach((mode, count) -> logger.warn(
+                        "Iteration {}: {} of {} planned {} legs ({} %) have no arrival and are left out of the travel time summaries",
+                        event.getIteration(), count, plannedLegs.get(mode), mode,
+                        String.format(Locale.ROOT, "%.1f", 100.0 * count / plannedLegs.get(mode))));
 
                 BufferedWriter hourlyWriter = IOUtils.getAppendingBufferedWriter(
                         outputHierarchy.getIterationFilename(event.getIteration(), HOURLY_OUTPUT_NAME));

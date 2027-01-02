@@ -126,7 +126,8 @@ public class TestCorisica {
 			// eqasim-bs#678: the mode choice replanning creates one more trip router per replanning thread (for the
 			// trips it does not re-choose), which draws once more from MATSim's random stream; formerly 424 / 53 / 101
 			// (a scratch run without that router gives 424 / 101 again)
-			Assert.assertEquals(426, (long) counts.get("car"));
+			// eqasim-bs#772: the router plans empty links with the crossing penalty (formerly 426)
+			Assert.assertEquals(434, (long) counts.get("car"));
 			Assert.assertEquals(53, (long) counts.get("car_passenger"));
 			Assert.assertEquals(99, (long) counts.get("walk"));
 			Assert.assertEquals(0, (long) counts.getOrDefault("bike", 0L));
