@@ -9,6 +9,7 @@ import org.eqasim.braunschweig.household.HouseholdVehicleQSimModule;
 import org.eqasim.braunschweig.mode_choice.BraunschweigModeChoiceModule;
 import org.eqasim.braunschweig.mode_choice.costs.DrivingCostConfigGroup;
 import org.eqasim.braunschweig.parking.ParkingConfigGroup;
+import org.eqasim.braunschweig.travel_time.RoadlessModeTravelTimeModule;
 import org.eqasim.core.components.config.EqasimConfigGroup;
 import org.eqasim.core.simulation.EqasimConfigurator;
 import org.matsim.api.core.v01.TransportMode;
@@ -33,6 +34,8 @@ public class BraunschweigConfigurator extends EqasimConfigurator {
 		registerModule(new BraunschweigModeChoiceModule(cmd));
 		// MATSim's distance statistics with the diary length of the zero-length loop trips (eqasim-bs#679).
 		registerModule(new LoopTripDistanceStatsModule());
+		// Passengers get the car's link travel times when cars and trucks are measured apart (eqasim-bs#829).
+		registerModule(new RoadlessModeTravelTimeModule());
 	}
 
 	/**
