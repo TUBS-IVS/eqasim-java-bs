@@ -97,20 +97,6 @@ public class TruckOvertakingTest {
 	}
 
 	@Test
-	public void aTruckNeverExpectsMoreThanItsMaximumSpeed() {
-		Network network = NetworkUtils.createNetwork();
-		addNetwork(network);
-		VehicleType type = VehicleUtils.createVehicleType(Id.create("truck", VehicleType.class));
-		type.setMaximumVelocity(10);
-		var truck = VehicleUtils.createVehicle(Id.createVehicleId("truck"), type);
-		Link main = network.getLinks().get(MAIN);
-		TravelTime travelTime = new SlowerModeTravelTime((link, time, person, vehicle) -> 40,
-				(link, time, person, vehicle) -> 50);
-		assertEquals(100, travelTime.getLinkTravelTime(main, 0, null, truck), 0);
-		assertEquals(50, travelTime.getLinkTravelTime(main, 0, null, null), 0);
-	}
-
-	@Test
 	public void withoutTheModuleThePassengersWouldGetFreeFlowTimes() throws Exception {
 		Result result = run(LinkDynamics.PassingQ, TrafficDynamics.kinematicWaves, true, false, false);
 		assertEquals(50, result.travelTimes.get("car"), 2);

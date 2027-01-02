@@ -9,6 +9,7 @@ import org.matsim.api.core.v01.TransportMode;
 import org.matsim.core.config.Config;
 import org.matsim.core.controler.AbstractModule;
 import org.matsim.core.router.util.TravelTime;
+import org.matsim.core.trafficmonitoring.FreeSpeedTravelTime;
 import org.matsim.core.trafficmonitoring.TravelTimeCalculator;
 
 import com.google.inject.Inject;
@@ -65,7 +66,9 @@ public class SeparateTravelTimesModule extends AbstractModule {
 		}
 		Set<String> others = otherRoadModes(getConfig());
 		for (String mode : others) {
-			addTravelTimeBinding(mode).toProvider(new SlowerModeTravelTimeProvider(mode)).in(Singleton.class);
+			boolean observed = !getConfig().travelTimeCalculator().isFilterModes()
+					|| getConfig().travelTimeCalculator().getAnalyzedModes().contains(mode);
+			addTravelTimeBinding(mode).toProvider(new SlowerModeTravelTimeProvider(mode, observed)).in(Singleton.class);
 		}
 		if (!roadless.isEmpty() || !others.isEmpty()) {
 			logger.info("Separate travel times per mode: {} use the link travel times of the car, {} the larger of their own "
@@ -75,17 +78,22 @@ public class SeparateTravelTimesModule extends AbstractModule {
 
 	private static class SlowerModeTravelTimeProvider implements Provider<TravelTime> {
 		private final String mode;
+		private final boolean observed;
 
 		@Inject
 		private Injector injector;
 
-		SlowerModeTravelTimeProvider(String mode) {
+		SlowerModeTravelTimeProvider(String mode, boolean observed) {
 			this.mode = mode;
+			this.observed = observed;
 		}
 
 		@Override
 		public TravelTime get() {
-			TravelTime own = injector.getInstance(Key.get(TravelTimeCalculator.class, Names.named(mode))).getLinkTravelTimes();
+			// MATSim observes only the analysed modes. Another mode still has to see the delay of the car.
+			TravelTime own = observed
+					? injector.getInstance(Key.get(TravelTimeCalculator.class, Names.named(mode))).getLinkTravelTimes()
+					: new FreeSpeedTravelTime();
 			return new SlowerModeTravelTime(own, injector.getInstance(Key.get(TravelTime.class, Names.named(TransportMode.car))));
 		}
 	}

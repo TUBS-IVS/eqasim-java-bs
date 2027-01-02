@@ -4,6 +4,7 @@ import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.util.HashSet;
 import java.util.List;
 
 import org.eqasim.braunschweig.BraunschweigConfigurator;
@@ -31,6 +32,16 @@ public class SeparateTravelTimesBindingTest {
 
 	@Test
 	public void passengersReadTheCarAndTrucksTheSlowerTime() throws Exception {
+		check(List.of("car", "car_passenger", "motorcycle", "truck"));
+	}
+
+	/** MATSim has no observer for a mode outside analyzedModes; the run must start and the truck still read the car. */
+	@Test
+	public void aTruckOutsideTheAnalyzedModesStillReadsTheCar() throws Exception {
+		check(List.of("car"));
+	}
+
+	private void check(List<String> analyzedModes) throws Exception {
 		CommandLine cmd = new CommandLine.Builder(new String[0]).allowAnyOption(true).build();
 		BraunschweigConfigurator configurator = new BraunschweigConfigurator(cmd);
 		Config config = ConfigUtils.createConfig();
@@ -42,6 +53,8 @@ public class SeparateTravelTimesBindingTest {
 		config.controller().setLastIteration(0);
 		config.qsim().setMainModes(List.of("car", "truck"));
 		config.travelTimeCalculator().setSeparateModes(true);
+		config.travelTimeCalculator().setFilterModes(true);
+		config.travelTimeCalculator().setAnalyzedModes(new HashSet<>(analyzedModes));
 		configurator.updateConfig(config);
 
 		Scenario scenario = ScenarioUtils.createScenario(config);
